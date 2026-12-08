@@ -655,6 +655,34 @@ impl Session {
         instance.document_owner = Some(owner);
         Ok(())
     }
+    /// For a document module: its application object, and whether code running now can
+    /// also reach members the module declares itself.
+    pub(super) fn document_owner_of(
+        &self,
+        host: &mut impl Host,
+        source: ir::SourceIndex,
+    ) -> Result<Option<(vba_values::ObjectRef, bool)>> {
+        let Some(class) = self
+            .program
+            .program()
+            .classes
+            .iter()
+            .find(|class| class.source == source && class.document)
+        else {
+            return Ok(None);
+        };
+        let identity = self.binding.as_ref().map(|binding| binding.identity);
+        let Some(owner) = host
+            .document_object(&class.name)
+            .filter(|owner| owner.host != 0 && identity == Some(owner.host))
+        else {
+            return Ok(None);
+        };
+        let own = self.proc()?.source == source
+            || class.fields.iter().any(|field| field.public)
+            || class.methods.iter().any(|method| method.public);
+        Ok(Some((owner, own)))
+    }
     pub(super) fn document_forward_target(
         &self,
         object: vba_values::ObjectRef,

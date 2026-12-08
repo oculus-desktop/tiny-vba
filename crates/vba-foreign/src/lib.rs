@@ -108,6 +108,11 @@ pub trait Host {
     fn object_revision(&mut self, _target: ObjectRef) -> Result<Option<u64>, ForeignError> {
         Ok(None)
     }
+    /// The application object a document module stands for (`ThisWorkbook`, a sheet's
+    /// code name). The default has none, which leaves only the module's own members.
+    fn document_object(&mut self, _code_name: &str) -> Option<ObjectRef> {
+        None
+    }
     fn resume(&mut self, token: u64) -> Reply;
     fn cancel(&mut self, token: u64);
 }

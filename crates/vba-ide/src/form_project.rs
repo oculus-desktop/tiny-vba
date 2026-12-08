@@ -204,6 +204,9 @@ fn refusal(message: &str) -> Reply {
     })
 }
 impl<H: Host> Host for FormHost<'_, H> {
+    fn document_object(&mut self, code_name: &str) -> Option<vba_values::ObjectRef> {
+        self.host.document_object(code_name)
+    }
     fn protocol(&self) -> vba_foreign::ProtocolVersion {
         self.host.protocol()
     }

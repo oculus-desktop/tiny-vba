@@ -1508,7 +1508,6 @@ const fn descriptor(
         effect: if matches!(
             intrinsic,
             Intrinsic::Shell
-                | Intrinsic::CreateObject
                 | Intrinsic::GetObject
                 | Intrinsic::ImeStatus
                 | Intrinsic::MacId
@@ -1518,6 +1517,8 @@ const fn descriptor(
         } else if matches!(
             intrinsic,
             Intrinsic::CallByName
+                // The host decides which classes exist; its default refuses them all.
+                | Intrinsic::CreateObject
                 | Intrinsic::MsgBox
                 | Intrinsic::InputBox
                 | Intrinsic::InputBoxDollar

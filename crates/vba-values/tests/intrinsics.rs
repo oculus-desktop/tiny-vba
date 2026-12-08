@@ -221,6 +221,7 @@ fn m6a6_host_and_restricted_intrinsics_have_explicit_metadata()
         Intrinsic::Seek,
         Intrinsic::GetSetting,
         Intrinsic::GetAllSettings,
+        Intrinsic::CreateObject,
     ];
     for function in host_functions {
         let descriptor = function
@@ -233,7 +234,6 @@ fn m6a6_host_and_restricted_intrinsics_have_explicit_metadata()
     }
     for function in [
         Intrinsic::Shell,
-        Intrinsic::CreateObject,
         Intrinsic::GetObject,
         Intrinsic::ImeStatus,
         Intrinsic::MacId,

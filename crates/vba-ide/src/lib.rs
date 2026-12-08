@@ -101,6 +101,20 @@ fn document_code_name(text: &str) -> Option<String> {
 }
 /// The placeholder module of a session that only delivers host callbacks.
 const IDLE_SOURCE: SourceId = SourceId(u64::MAX - 4);
+/// Providers an embedding installs in every execution session.
+#[derive(Clone)]
+pub struct RuntimeServices {
+    pub clock: std::sync::Arc<dyn vba_runtime::ClockService>,
+    pub formatting: std::sync::Arc<dyn vba_runtime::IntrinsicFormattingService>,
+    pub dates: std::sync::Arc<dyn vba_runtime::DateConversionService>,
+}
+impl RuntimeServices {
+    fn install(&self, session: &mut Session) -> Result<()> {
+        session.set_clock_service(self.clock.clone())?;
+        session.set_formatting_service(self.formatting.clone())?;
+        session.set_date_conversion_service(self.dates.clone())
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Procedure {
     pub name: String,
@@ -367,6 +381,7 @@ pub struct Ide {
     type_resolver: Option<std::sync::Arc<dyn vba_foreign::ObjectTypeResolver>>,
     string_comparison_service: Option<std::sync::Arc<dyn vba_runtime::StringComparisonService>>,
     intrinsic_context_config: Option<vba_vm::IntrinsicContextConfig>,
+    runtime_services: Option<RuntimeServices>,
     roots: BTreeMap<String, ObjectRef>,
     requests: Vec<HostRequest>,
     temporary_breakpoint: Option<StatementId>,
@@ -424,6 +439,7 @@ impl Ide {
             type_resolver: None,
             string_comparison_service: None,
             intrinsic_context_config: None,
+            runtime_services: None,
             roots: BTreeMap::new(),
             requests: vec![],
             temporary_breakpoint: None,
@@ -1044,6 +1060,9 @@ impl Ide {
         ) {
             session.set_string_comparison_service(service, context)?;
         }
+        if let Some(services) = &self.runtime_services {
+            services.install(&mut session)?;
+        }
         if !self.stale
             && self.session_host == Some(host.identity())
             && let Some(previous) = &self.session
@@ -1392,6 +1411,9 @@ impl Ide {
             ) && let Some(session) = self.session.as_mut()
             {
                 session.set_string_comparison_service(service, context)?;
+            }
+            if let (Some(services), Some(session)) = (&self.runtime_services, self.session.as_mut()) {
+                services.install(session)?;
             }
             self.session_host = Some(host.identity());
             self.controller = Controller::new();

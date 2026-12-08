@@ -1,5 +1,5 @@
 //! Explicit host-supplied metadata, never a DLL loader or an evaluation service.
-use crate::{Ide, Result, SourceId, Value, error};
+use crate::{Ide, Result, RuntimeServices, SourceId, Value, error};
 #[derive(Clone, Debug)]
 pub struct ParameterInfo {
     pub signature: String,
@@ -22,6 +22,11 @@ pub struct ReferenceInfo {
 }
 
 impl Ide {
+    /// The clock and the text conversions behind `Date`, `Now`, `Format` and `CDate`.
+    /// Without them those fail: the engine never reads the clock or a locale itself.
+    pub fn configure_runtime_services(&mut self, services: RuntimeServices) {
+        self.runtime_services = Some(services);
+    }
     /// Configure an explicit string-comparison provider for future VM sessions.
     /// The IDE never selects a locale or calls an ambient comparison API.
     pub fn configure_string_comparison_service(

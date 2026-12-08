@@ -501,6 +501,28 @@ impl Session {
         self.clock_service = Some(service);
         Ok(())
     }
+    pub fn set_formatting_service(
+        &mut self,
+        service: std::sync::Arc<dyn runtime::IntrinsicFormattingService>,
+    ) -> Result<()> {
+        let service_id = service.service_id();
+        if service_id.is_empty() || service_id.len() > 128 {
+            return Err(command("invalid intrinsic-formatting service identity"));
+        }
+        self.formatting_service = Some(service);
+        Ok(())
+    }
+    pub fn set_date_conversion_service(
+        &mut self,
+        service: std::sync::Arc<dyn runtime::DateConversionService>,
+    ) -> Result<()> {
+        let service_id = service.service_id();
+        if service_id.is_empty() || service_id.len() > 128 {
+            return Err(command("invalid date-conversion service identity"));
+        }
+        self.date_conversion_service = Some(service);
+        Ok(())
+    }
     pub fn set_intrinsic_context_config(&mut self, context: IntrinsicContextConfig) {
         self.intrinsic_context_config = Some(context);
     }
@@ -2911,7 +2933,13 @@ impl Session {
     fn dispatch(&mut self, host: &mut impl Host, instruction: I) -> Result<()> {
         match instruction {
             I::DefaultInstance(source) => {
-                if let Some(object) = self.default_instances.get(&source).copied() {
+                let owner = self.document_owner_of(host, source)?;
+                if let Some((owner, false)) = owner {
+                    // Nothing of the module's own is reachable from here, so the name is
+                    // simply the application object: it can be typed, compared and passed.
+                    self.push(Operand::Value(Value::Object(owner)))?;
+                    self.advance()?;
+                } else if let Some(object) = self.default_instances.get(&source).copied() {
                     self.instance_object(object)?;
                     self.push(Operand::Value(Value::Object(object)))?;
                     self.advance()?;
@@ -2923,6 +2951,9 @@ impl Session {
                         .ok_or_else(|| invariant("default instance"))?
                         .object;
                     self.remember_default_instance(source, object);
+                }
+                if let (Some((owner, true)), Some(object)) = (owner, self.default_instances.get(&source).copied()) {
+                    self.bind_document_owner(object, owner)?;
                 }
             }
             I::NewInstance(class) => self.new_instance(class)?,
@@ -4220,7 +4251,8 @@ impl Session {
     fn bind_host_intrinsic_result(&mut self, value: Value) -> Result<Value> {
         match self.host_intrinsic_return.take() {
             Some(vba_values::IntrinsicReturn::Fixed(kind)) => {
-                runtime::assign(kind, &value, false).map_err(runtime_diagnostic)
+                // An object result (CreateObject) is assigned with Set semantics.
+                runtime::assign(kind, &value, kind == ScalarKind::Object).map_err(runtime_diagnostic)
             }
             Some(vba_values::IntrinsicReturn::Array) if !matches!(value, Value::Array(_)) => {
                 Err(runtime_diagnostic(runtime::Error::Vba {
