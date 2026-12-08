@@ -42,6 +42,7 @@ pub fn lex(source: &SourceFile) -> Lexed {
         tokens: Vec::new(),
         diagnostics: Vec::new(),
         logical_has_code: false,
+        directives: crate::directives::Directives::new(),
     };
     scanner.scan();
     Lexed {
@@ -55,6 +56,7 @@ struct Scanner<'a> {
     tokens: Vec<Token>,
     diagnostics: Vec<Diagnostic>,
     logical_has_code: bool,
+    directives: crate::directives::Directives,
 }
 impl Scanner<'_> {
     fn remaining(&self) -> &str {
@@ -107,11 +109,60 @@ impl Scanner<'_> {
             self.bump();
         }
     }
+    fn rest_of_line(&mut self) {
+        while self.peek().is_some_and(|c| c != '\r' && c != '\n') {
+            self.bump();
+        }
+    }
+    /// A comment ending in ` _` continues onto the next line.
+    fn comment(&mut self, start: usize) {
+        loop {
+            self.rest_of_line();
+            let text = self.source.text().get(start..self.pos).unwrap_or_default().trim_end();
+            if !(text.ends_with(" _") || text.ends_with("\t_")) || self.peek().is_none() {
+                break;
+            }
+            self.newline();
+        }
+        self.emit(TokenKind::Comment, start);
+    }
+    /// At the start of a line: take a directive, or a line that one excludes.
+    fn conditional_line(&mut self) -> bool {
+        let at_start = !self.logical_has_code
+            && self.source.text().get(..self.pos).is_some_and(|before| before.is_empty() || before.ends_with(['\r', '\n']));
+        if !at_start || matches!(self.peek(), Some('\r' | '\n')) {
+            return false;
+        }
+        let line = self.remaining().split(['\r', '\n']).next().unwrap_or_default().to_owned();
+        let directive = self.directives.line(&line);
+        if directive.is_none() && self.directives.compiling() {
+            return false;
+        }
+        let start = self.pos;
+        self.rest_of_line();
+        if let Some(Err(message)) = directive {
+            self.error("VBA0100", message, start);
+        }
+        self.emit(TokenKind::Comment, start);
+        true
+    }
+    /// `#1/31/2026#` and other date or time literals.
+    fn date_literal(&self) -> Option<usize> {
+        let body = self.remaining().strip_prefix('#')?;
+        if !body.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        let end = body.find(|c: char| !(c.is_ascii_digit() || " /-:APMapm".contains(c)))?;
+        body.get(end..)?.starts_with('#').then_some(end + 2)
+    }
     fn scan(&mut self) {
         while let Some(c) = self.peek() {
             if self.tokens.len() >= MAX_TOKENS - 1 {
                 self.error("VBA0102", "frontend token budget exceeded", self.pos);
                 break;
+            }
+            if self.conditional_line() {
+                continue;
             }
             let start = self.pos;
             match c {
@@ -125,11 +176,18 @@ impl Scanner<'_> {
                     self.newline();
                     self.emit(TokenKind::Newline, start);
                 }
-                '\'' => {
-                    while self.peek().is_some_and(|c| c != '\r' && c != '\n') {
+                '\'' => self.comment(start),
+                // `[A1]`: kept as one word for the parser.
+                '[' if self.remaining().split(['\r', '\n']).next().is_some_and(|line| line.contains(']')) => {
+                    while self.peek().is_some_and(|c| c != ']') {
                         self.bump();
                     }
-                    self.emit(TokenKind::Comment, start);
+                    self.bump();
+                    self.emit(TokenKind::Word, start);
+                }
+                '#' if self.date_literal().is_some() => {
+                    self.pos += self.date_literal().unwrap_or(1);
+                    self.emit(TokenKind::Number, start);
                 }
                 '_' => {
                     let previous_space = self
@@ -185,10 +243,7 @@ impl Scanner<'_> {
                     if word.eq_ignore_ascii_case("Rem")
                         && self.peek().is_none_or(|c| c.is_whitespace())
                     {
-                        while self.peek().is_some_and(|c| c != '\r' && c != '\n') {
-                            self.bump();
-                        }
-                        self.emit(TokenKind::Comment, start);
+                        self.comment(start);
                     } else {
                         if self.type_suffix(true) {
                             self.bump();
@@ -235,7 +290,7 @@ impl Scanner<'_> {
                     self.emit(TokenKind::Number, start);
                 }
                 '(' | ')' | ',' | '.' | ':' | '+' | '-' | '*' | '/' | '\\' | '^' | '&' | '='
-                | '<' | '>' => {
+                | '<' | '>' | ';' => {
                     self.bump();
                     if matches!(
                         (c, self.peek()),
@@ -255,6 +310,9 @@ impl Scanner<'_> {
                     self.emit(TokenKind::Symbol, start);
                 }
             }
+        }
+        if self.directives.unterminated() {
+            self.error("VBA0100", "#If without #End If", self.pos);
         }
         self.emit(TokenKind::Eof, self.pos);
     }

@@ -36,6 +36,9 @@ pub fn parse(source: &SourceFile, kind: ModuleKind) -> PResult<ParseResult> {
         diagnostics: lexed.diagnostics,
         member_attributes: Vec::new(),
         property_result: None,
+        suffixed: Default::default(),
+        new_collection: false,
+        lazy: Vec::new(),
     };
     let mut module = Module {
         source: source.clone(),
@@ -47,9 +50,27 @@ pub fn parse(source: &SourceFile, kind: ModuleKind) -> PResult<ParseResult> {
         declarations: Vec::new(),
         procedures: Vec::new(),
         types: Vec::new(),
+        enums: Vec::new(),
     };
     // Lexical failures retain the lossless token stream, without claiming a valid recovered AST.
     parser.module(&mut module);
+    // Module variables declared `As New Collection` are created on entry to a procedure.
+    let lazy = std::mem::take(&mut parser.lazy);
+    if !lazy.is_empty() {
+        for procedure in &mut module.procedures {
+            let mut body = Vec::new();
+            for name in &lazy {
+                // Placed at the procedure's name: statements must lie inside it.
+                let here = Name { spelling: name.spelling.clone(), span: procedure.name.span };
+                match parser.create_when_nothing(&here) {
+                    Ok(statement) => body.push(statement),
+                    Err(error) => parser.record(error),
+                }
+            }
+            body.append(&mut procedure.body);
+            procedure.body = body;
+        }
+    }
     module.attributes.append(&mut parser.member_attributes);
     for attribute in &module.attributes {
         if let AttributeOwner::Member(name) = &attribute.owner
@@ -82,6 +103,9 @@ pub fn parse(source: &SourceFile, kind: ModuleKind) -> PResult<ParseResult> {
         diagnostics: parser.diagnostics,
     })
 }
+fn is_collection(name: &Name) -> bool {
+    matches!(name.key().as_str(), "collection" | "vba.collection")
+}
 struct Parser<'a> {
     source: &'a SourceFile,
     tokens: &'a [Token],
@@ -92,8 +116,29 @@ struct Parser<'a> {
     diagnostics: Vec<Diagnostic>,
     member_attributes: Vec<Attribute>,
     property_result: Option<String>,
+    /// Variables declared with a type character (`Dim s$`), lowercased without it.
+    suffixed: std::collections::BTreeSet<String>,
+    /// The last type clause was `As New Collection`.
+    new_collection: bool,
+    /// `As New Collection` variables still needing their creation statement.
+    lazy: Vec<Name>,
 }
 impl Parser<'_> {
+    /// Take the type character off a declared name, returning the type it stands for.
+    fn declared_suffix(&mut self, name: &mut Name) -> Option<Name> {
+        let ty = match name.spelling.chars().last()? {
+            '$' => "String",
+            '%' => "Integer",
+            '&' => "Long",
+            '!' => "Single",
+            '#' => "Double",
+            '@' => "Currency",
+            _ => return None,
+        };
+        name.spelling.pop();
+        self.suffixed.insert(name.key());
+        Some(Name { spelling: ty.into(), span: name.span })
+    }
     fn token(&self) -> &Token {
         self.tokens.get(self.pos).unwrap_or(&self.eof)
     }
@@ -139,6 +184,14 @@ impl Parser<'_> {
     }
     fn end(&self) -> bool {
         matches!(self.token().kind, TokenKind::Eof | TokenKind::Newline) || self.at(":")
+    }
+    /// A bare `End`, as opposed to `End Sub`, `End If` and the like.
+    fn end_statement(&self) -> bool {
+        self.at("End")
+            && self.tokens.get(self.pos.saturating_add(1)).is_none_or(|next| {
+                matches!(next.kind, TokenKind::Eof | TokenKind::Newline)
+                    || next.text(self.source).is_ok_and(|text| text == ":" || text.eq_ignore_ascii_case("Else"))
+            })
     }
     fn separators(&mut self) {
         while self.token().kind == TokenKind::Newline || self.at(":") {
@@ -273,6 +326,13 @@ impl Parser<'_> {
         if self.at(".") || self.at("*") || self.at("(") {
             return Err(self.unsupported("deeply qualified, fixed-length or array type"));
         }
+        self.new_collection = false;
+        if is_collection(&name) {
+            // The host provides collections; to the language they are objects.
+            name.spelling = "Object".into();
+            self.new_collection = auto_new;
+            return Ok((Some(name), false));
+        }
         Ok((Some(name), auto_new))
     }
     fn visibility(&mut self) -> Visibility {
@@ -388,6 +448,13 @@ impl Parser<'_> {
             module.declarations.extend(declarations);
             return Ok(());
         }
+        if self.eat("Enum") {
+            let public = match module.kind {
+                ModuleKind::Standard if visibility != Visibility::Private => Visibility::Public,
+                _ => Visibility::Private,
+            };
+            return self.enumeration(module, public);
+        }
         if self.eat("Type") {
             let record = self.record_type()?;
             module.types.push(record);
@@ -397,7 +464,6 @@ impl Parser<'_> {
             if self.at("Declare")
                 || self.at("Property")
                 || self.at("Event")
-                || self.at("Enum")
             {
                 return Err(self.unsupported("declaration kind"));
             }
@@ -407,6 +473,47 @@ impl Parser<'_> {
             return Ok(());
         }
         Err(self.unsupported("module declaration"))
+    }
+    /// `Enum` members become `Long` constants; a member without a value follows the last.
+    fn enumeration(&mut self, module: &mut Module, visibility: Visibility) -> PResult<()> {
+        let name = self.name()?;
+        self.boundary()?;
+        let mut previous: Option<Name> = None;
+        let mut count = 0;
+        while !self.eat("End") {
+            count += 1;
+            if self.token().kind == TokenKind::Eof || count > 256 {
+                return Err(self.error("unterminated or oversized Enum"));
+            }
+            let member = self.name()?;
+            let span = member.span;
+            let value = if self.eat("=") {
+                self.expr(0)?
+            } else if let Some(previous) = previous.take() {
+                let left = self.expression(span, ExprKind::Name(previous))?;
+                let right = self.expression(span, ExprKind::Number("1".into()))?;
+                self.expression(span, ExprKind::Binary { op: "+".into(), left: Box::new(left), right: Box::new(right) })?
+            } else {
+                self.expression(span, ExprKind::Number("0".into()))?
+            };
+            previous = Some(member.clone());
+            module.declarations.push(Declaration {
+                auto_new: false,
+                with_events: false,
+                dimensions: None,
+                persistent: false,
+                name: member,
+                ty: Some(Name { spelling: "Long".into(), span }),
+                constant: Some(value),
+                visibility,
+                span,
+            });
+            self.boundary()?;
+        }
+        self.require("Enum")?;
+        self.boundary()?;
+        module.enums.push(name);
+        Ok(())
     }
     fn record_type(&mut self) -> PResult<RecordType> {
         let name = self.name()?;
@@ -514,14 +621,22 @@ impl Parser<'_> {
             if with_events && constant {
                 return Err(self.error("WithEvents cannot declare a constant"));
             }
-            let name = self.name()?;
+            let mut name = self.name()?;
             let start = name.span;
+            let suffix = self.declared_suffix(&mut name);
             let dimensions = if self.eat("(") {
                 Some(self.dimensions()?)
             } else {
                 None
             };
             let (ty, auto_new) = self.type_clause(true)?;
+            let ty = ty.or(suffix);
+            if std::mem::take(&mut self.new_collection) {
+                if constant || dimensions.is_some() {
+                    return Err(self.unsupported("array As New Collection"));
+                }
+                self.lazy.push(name.clone());
+            }
             if auto_new && (constant || with_events) {
                 return Err(self.error("As New cannot be combined with Const or WithEvents"));
             }
@@ -612,12 +727,13 @@ impl Parser<'_> {
                 let by_val = self.eat("ByVal");
                 let explicit_by_ref = !by_val && self.eat("ByRef");
                 let param_array = self.eat("ParamArray");
-                let name = self.name()?;
+                let mut name = self.name()?;
+                let suffix = self.declared_suffix(&mut name);
                 let array = self.eat("(");
                 if array {
                     self.require(")")?;
                 }
-                let ty = self.ty()?;
+                let ty = self.ty()?.or(suffix);
                 let default = if self.eat("=") {
                     if !optional {
                         return Err(self.error("default requires Optional"));
@@ -716,16 +832,24 @@ impl Parser<'_> {
         let mut body = Vec::new();
         self.separators();
         while self.token().kind != TokenKind::Eof
-            && !["End", "Else", "ElseIf", "Next", "Loop", "Wend", "Case"]
-                .iter()
-                .any(|s| self.at(s))
+            && (self.end_statement()
+                || !["End", "Else", "ElseIf", "Next", "Loop", "Wend", "Case"]
+                    .iter()
+                    .any(|s| self.at(s)))
             && self.diagnostics.len() < MAX_DIAGNOSTICS
         {
             let before = self.pos;
+            let lazy_before = self.lazy.len();
             match self.statement() {
                 Ok(statement) => {
                     let numeric_label = matches!(&statement.kind,StatementKind::Label(label) if label.parse::<u16>().is_ok());
                     body.push(statement);
+                    for name in self.lazy.split_off(lazy_before.min(self.lazy.len())) {
+                        match self.create_when_nothing(&name) {
+                            Ok(statement) => body.push(statement),
+                            Err(error) => self.record(error),
+                        }
+                    }
                     if numeric_label && !self.end() {
                         continue;
                     }
@@ -856,6 +980,9 @@ impl Parser<'_> {
                 target: self.expr(0)?,
                 unload,
             }
+        } else if self.end_statement() {
+            self.bump();
+            StatementKind::End
         } else if self.eat("Stop") {
             StatementKind::Stop
         } else if self.eat("Randomize") {
@@ -943,7 +1070,11 @@ impl Parser<'_> {
             let target = self.target(false)?;
             // For a member following an application (Cells(i,1).Value), target(false) keeps the
             // intermediate application while preserving Foo (x) as a parenthesized argument.
-            let arguments = if self.end() || self.at("Else") {
+            let print = matches!(&target.kind, ExprKind::Member { target, name }
+                if name.key() == "print" && matches!(&target.kind, ExprKind::Name(n) if n.key() == "debug"));
+            let arguments = if print {
+                self.print_list()?
+            } else if self.end() || self.at("Else") {
                 Vec::new()
             } else {
                 self.arguments(false)?
@@ -1270,6 +1401,62 @@ impl Parser<'_> {
         }
         Ok(left)
     }
+    /// `TypeOf x Is T`, read as a comparison of `TypeName(x)`. There are no interfaces
+    /// (`Implements` is unsupported), so an object has exactly one type name.
+    fn type_of(&mut self, start: Span) -> PResult<Expr> {
+        let value = self.target(true)?;
+        self.require("Is")?;
+        let mut name = self.name()?;
+        while self.eat(".") {
+            name = self.name()?;
+        }
+        if ["object", "variant", "control"].contains(&name.key().as_str()) {
+            return Err(self.unsupported("TypeOf with a general type"));
+        }
+        let mut found = value;
+        for function in ["TypeName", "LCase"] {
+            let function = Name { spelling: function.into(), span: name.span };
+            let target = self.expression(name.span, ExprKind::Name(function))?;
+            let arguments = vec![Argument { name: None, value: Some(found), span: name.span }];
+            found = self.expression(start, ExprKind::Apply { target: Box::new(target), arguments })?;
+        }
+        let expected = self.expression(name.span, ExprKind::String(name.key()))?;
+        self.expression(start, ExprKind::Binary { op: "=".into(), left: Box::new(found), right: Box::new(expected) })
+    }
+    /// `New Collection`, as a request to the host.
+    fn collection(&mut self, span: Span) -> PResult<Expr> {
+        let function = Name { spelling: "CreateObject".into(), span };
+        let target = self.expression(span, ExprKind::Name(function))?;
+        let class = self.expression(span, ExprKind::String("VBA.Collection".into()))?;
+        let arguments = vec![Argument { name: None, value: Some(class), span }];
+        self.expression(span, ExprKind::Apply { target: Box::new(target), arguments })
+    }
+    /// `If name Is Nothing Then Set name = New Collection`.
+    fn create_when_nothing(&mut self, name: &Name) -> PResult<Statement> {
+        let span = name.span;
+        let variable = self.expression(span, ExprKind::Name(name.clone()))?;
+        let nothing = self.expression(span, ExprKind::Nothing)?;
+        let condition = self.expression(span, ExprKind::Binary {
+            op: "is".into(),
+            left: Box::new(variable.clone()),
+            right: Box::new(nothing),
+        })?;
+        let value = self.collection(span)?;
+        let create = Statement {
+            site: self.site(span)?,
+            kind: StatementKind::Assign { target: variable, value, object: true, explicit_let: false },
+        };
+        let site = self.site(span)?;
+        Ok(Statement {
+            site,
+            kind: StatementKind::If {
+                arms: vec![IfArm { site, condition, body: vec![create] }],
+                otherwise: Vec::new(),
+                single_line: true,
+                end: None,
+            },
+        })
+    }
     fn atom(&mut self) -> PResult<Expr> {
         let token = self.token().clone();
         let kind = match token.kind {
@@ -1285,6 +1472,7 @@ impl Parser<'_> {
                     .ok_or_else(|| self.error("invalid string"))?;
                 ExprKind::String(inner.replace("\"\"", "\""))
             }
+            _ if self.eat("TypeOf") => return self.type_of(token.span),
             _ if self.eat("True") => ExprKind::Boolean(true),
             _ if self.eat("False") => ExprKind::Boolean(false),
             _ if self.eat("Empty") => ExprKind::Empty,
@@ -1300,6 +1488,9 @@ impl Parser<'_> {
                 }
                 if self.at(".") {
                     return Err(self.unsupported("deeply qualified class name"));
+                }
+                if is_collection(&name) {
+                    return self.collection(name.span);
                 }
                 ExprKind::New(name)
             }
@@ -1335,9 +1526,23 @@ impl Parser<'_> {
                 },
             )?
         } else {
-            let name = self.name()?;
+            let mut name = self.name()?;
             let name_span = name.span;
-            self.expression(name_span, ExprKind::Name(name))?
+            if let Some(reference) = name.spelling.strip_prefix('[').and_then(|text| text.strip_suffix(']')) {
+                // `[A1]` is shorthand for that range.
+                let reference = self.expression(name_span, ExprKind::String(reference.into()))?;
+                let range = self.expression(name_span, ExprKind::Name(Name { spelling: "Range".into(), span: name_span }))?;
+                let arguments = vec![Argument { name: None, value: Some(reference), span: name_span }];
+                self.expression(name_span, ExprKind::Apply { target: Box::new(range), arguments })?
+            } else {
+                if name.spelling.ends_with(['$', '%', '&', '!', '#', '@']) {
+                    let plain = name.spelling.get(..name.spelling.len() - 1).unwrap_or_default();
+                    if self.suffixed.contains(&plain.to_ascii_lowercase()) {
+                        name.spelling.pop();
+                    }
+                }
+                self.expression(name_span, ExprKind::Name(name))?
+            }
         };
         let mut chain = 0;
         loop {
@@ -1384,11 +1589,11 @@ impl Parser<'_> {
             if text == ")" {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return self
-                        .tokens
-                        .get(i + 1)
-                        .and_then(|t| t.text(self.source).ok())
-                        == Some(".");
+                    // `d("a")(1).Add`: look past further applications.
+                    match self.tokens.get(i + 1).and_then(|t| t.text(self.source).ok()) {
+                        Some("(") => {}
+                        next => return next == Some("."),
+                    }
                 }
             }
             if matches!(token.kind, TokenKind::Newline | TokenKind::Eof) {
@@ -1396,6 +1601,25 @@ impl Parser<'_> {
             }
         }
         false
+    }
+    /// `Debug.Print`'s list, separated by `;` or `,`.
+    fn print_list(&mut self) -> PResult<Vec<Argument>> {
+        let mut args = Vec::new();
+        while !(self.end() || self.at("Else")) {
+            if args.len() >= 256 {
+                return Err(Diagnostic::new("VBA0102", "argument budget exceeded").at(self.token().span));
+            }
+            if self.eat(";") || self.eat(",") {
+                continue;
+            }
+            let start = self.token().span;
+            let value = self.expr(0)?;
+            args.push(Argument { name: None, value: Some(value), span: self.span(start)? });
+            if !(self.at(";") || self.at(",")) {
+                break;
+            }
+        }
+        Ok(args)
     }
     fn arguments(&mut self, parenthesized: bool) -> PResult<Vec<Argument>> {
         let mut args = Vec::new();
@@ -1521,7 +1745,6 @@ fn reserved(text: &str) -> bool {
             | "gosub"
             | "return"
             | "on"
-            | "error"
             | "resume"
             | "redim"
             | "erase"
@@ -1535,7 +1758,6 @@ fn reserved(text: &str) -> bool {
             | "close"
             | "print"
             | "input"
-            | "line"
             | "write"
             | "get"
             | "put"

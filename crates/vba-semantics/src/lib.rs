@@ -268,6 +268,7 @@ pub enum StatementKind {
     },
     Exit(ast::ExitKind),
     Stop,
+    Halt,
 }
 #[derive(Clone, Debug)]
 pub struct LoopCondition {
@@ -770,6 +771,11 @@ pub fn bind_with_generated_code(
     // `Public Const` of standard modules, by name: (module, value). Other
     // modules' Private and default (Private) constants are not visible.
     let mut exported_constants = BTreeMap::<String, Vec<(usize, Value)>>::new();
+    let enums: BTreeSet<String> = parsed
+        .iter()
+        .flat_map(|parsed| &parsed.module.enums)
+        .map(ast::Name::key)
+        .collect();
     let mut total_source = 0usize;
     let mut source_ids = BTreeSet::new();
     let mut procedure_names = BTreeSet::new();
@@ -1051,8 +1057,11 @@ pub fn bind_with_generated_code(
                         literal(value, references, Some(&constants))?
                     } else if kind == ScalarKind::Variant {
                         Value::Missing
+                    } else if kind == ScalarKind::Object {
+                        Value::Nothing
                     } else {
-                        return Err(err("typed Optional requires a default", parameter.span));
+                        // Zero, "" or False once bound to the declared type.
+                        Value::Empty
                     };
                     Some(
                         vba_runtime::bind(kind, &value)
@@ -1311,6 +1320,7 @@ pub fn bind_with_generated_code(
             }
         }
         let mut binder = Binder {
+            enums: &enums,
             procedure_aliases: &aliases,
             scope_names: &scope_names,
             budget: &mut budget,
@@ -1568,8 +1578,51 @@ pub fn bind_with_generated_code(
                 adopted.push(declaration);
             }
         }
+        // `ReDim` of a name declared nowhere declares a dynamic array.
+        let mut declared = BTreeSet::new();
+        let mut resized = Vec::new();
+        for_each_statement(&syntax.body, &mut |statement| match &statement.kind {
+            ast::StatementKind::Declare(names) => {
+                declared.extend(names.iter().map(|d| d.name.key()));
+            }
+            ast::StatementKind::ReDim { name, ty, .. } => resized.push((name, ty, statement.site)),
+            _ => (),
+        });
+        let mut implicit = Vec::new();
+        for (name, ty, site) in resized {
+            let key = name.key();
+            if local_names.contains(&key) || binder.symbols.contains_key(&key) || declared.contains(&key)
+            {
+                continue;
+            }
+            let element = kind(ty.as_ref(), name, references)?;
+            binder.local(&name.spelling, ScalarKind::Variant, name.span, false, false, &mut local_names)?;
+            let slot = binder.slot(name)?;
+            let local = binder
+                .locals
+                .get_mut(slot)
+                .ok_or_else(|| err("array local", name.span))?;
+            local.array = Some(element);
+            local.nominal = nominal(ty.as_ref(), references)?;
+            implicit.push((slot, element, site));
+        }
         let mut body = binder.block(&syntax.body)?;
         let mut initializers = Vec::new();
+        for (slot, kind, site) in implicit {
+            push(
+                &mut initializers,
+                Statement {
+                    site,
+                    kind: StatementKind::ArrayInit {
+                        slot,
+                        kind,
+                        dynamic: true,
+                        dimensions: Vec::new(),
+                    },
+                },
+                site.span,
+            )?;
+        }
         let own = module
             .declarations
             .iter()
@@ -1647,6 +1700,8 @@ struct Binder<'a> {
     loop_depth: usize,
     do_depth: usize,
     loop_controls: BTreeSet<usize>,
+    /// Lowercased `Enum` names, for `Colour.Red`.
+    enums: &'a BTreeSet<String>,
     /// Innermost-first stack of hidden `With` receiver slots.
     with_stack: Vec<usize>,
     /// The instance receiver (`Me`) slot in class/document modules.
@@ -2130,7 +2185,16 @@ impl Binder<'_> {
             if param.param_array {
                 return Err(err("ParamArray cannot be named", arg.span));
             }
-            let bound = if let Some(expr) = &arg.value {
+            let bound = if let Some(written) = &arg.value {
+                // `names()` passes the whole array, as `names` does.
+                let expr = match &written.kind {
+                    ast::ExprKind::Apply { target, arguments }
+                        if param.array.is_some() && arguments.is_empty() =>
+                    {
+                        target.as_ref()
+                    }
+                    _ => written,
+                };
                 if param.by_val {
                     Argument::Value(
                         if param.array.is_none()
@@ -2141,7 +2205,11 @@ impl Binder<'_> {
                             self.expr(expr)?
                         },
                     )
-                } else if let ast::ExprKind::Name(name) = &expr.kind {
+                // A constant or other value of that name goes by reference to a copy.
+                } else if let ast::ExprKind::Name(name) = &expr.kind
+                    && (matches!(self.symbols.get(&name.key()), Some(Symbol::Local(_)))
+                        || matches!(self.expr(expr)?.kind, ExprKind::Local(_)))
+                {
                     let slot = self.slot(name)?;
                     if self.locals.get(slot).is_none_or(|l| {
                         l.kind != param.kind
@@ -3440,9 +3508,6 @@ impl Binder<'_> {
                 }
             }
             ast::ExprKind::Binary { op, left, right } => {
-                if op == "like" {
-                    return Err(unsupported("Is/Like operator", expr.span));
-                }
                 ExprKind::Binary {
                     op: op.clone(),
                     left: Box::new(if op == "is" {
@@ -3466,6 +3531,14 @@ impl Binder<'_> {
                         span: expr.span,
                         kind: ExprKind::ErrField(name.key()),
                     });
+                }
+                if let ast::ExprKind::Name(owner) = &target.kind
+                    && !self.symbols.contains_key(&owner.key())
+                    && self.enums.contains(&owner.key())
+                {
+                    let mut member = expr.clone();
+                    member.kind = ast::ExprKind::Name(name.clone());
+                    return self.expr(&member);
                 }
                 return self.foreign(target, name, &[], ForeignKind::Get, None);
             }
@@ -4191,18 +4264,9 @@ impl Binder<'_> {
                 {
                     return Err(err("Next counter mismatch", loop_.next.span));
                 }
-                // IR 1 first loop slice: positive literal step only; never guess sign/coercion.
+                // Evaluated once, before the loop; its sign picks the direction at run time.
                 let step = if let Some(step) = &loop_.step {
-                    let value = literal(step, self.references, Some(&self.symbols))?;
-                    if !matches!(value,Value::Integer(v) if v>0)
-                        && !matches!(value,Value::Long(v) if v>0)
-                    {
-                        return Err(unsupported("nonpositive/nonintegral For step", step.span));
-                    }
-                    Expr {
-                        span: step.span,
-                        kind: ExprKind::Constant(value),
-                    }
+                    self.value_expr(step)?
                 } else {
                     Expr {
                         span: site.span,
@@ -4302,6 +4366,7 @@ impl Binder<'_> {
                 StatementKind::Exit(*exit)
             }
             ast::StatementKind::Stop => StatementKind::Stop,
+            ast::StatementKind::End => StatementKind::Halt,
             ast::StatementKind::Randomize(number) => {
                 let mut arguments = Vec::new();
                 if let Some(value) = number {
@@ -4327,7 +4392,58 @@ impl Binder<'_> {
 /// Intrinsic constants are fallback names: local, project, imported and
 /// referenced declarations are resolved first by `symbol`.
 fn intrinsic_constant(name: &str) -> Option<Value> {
+    if let Some(text) = text_constant(name) {
+        return vba_values::VbaString::from_utf8(text).ok().map(Value::String);
+    }
     match name {
+        // ColorConstants
+        "vbblack" => Some(Value::Long(0)),
+        "vbred" => Some(Value::Long(0x0000ff)),
+        "vbgreen" => Some(Value::Long(0x00ff00)),
+        "vbyellow" => Some(Value::Long(0x00ffff)),
+        "vbblue" => Some(Value::Long(0xff0000)),
+        "vbmagenta" => Some(Value::Long(0xff00ff)),
+        "vbcyan" => Some(Value::Long(0xffff00)),
+        "vbwhite" => Some(Value::Long(0xffffff)),
+        // VbVarType
+        "vbempty" => Some(Value::Long(0)),
+        "vbnull" => Some(Value::Long(1)),
+        "vbinteger" => Some(Value::Long(2)),
+        "vblong" => Some(Value::Long(3)),
+        "vbsingle" => Some(Value::Long(4)),
+        "vbdouble" => Some(Value::Long(5)),
+        "vbcurrency" => Some(Value::Long(6)),
+        "vbdate" => Some(Value::Long(7)),
+        "vbstring" => Some(Value::Long(8)),
+        "vbobject" => Some(Value::Long(9)),
+        "vberror" => Some(Value::Long(10)),
+        "vbboolean" => Some(Value::Long(11)),
+        "vbvariant" => Some(Value::Long(12)),
+        "vbdecimal" => Some(Value::Long(14)),
+        "vbbyte" => Some(Value::Long(17)),
+        "vbarray" => Some(Value::Long(8192)),
+        // VbDayOfWeek, VbFirstWeekOfYear, VbDateTimeFormat, VbTriState
+        "vbusesystemdayofweek" => Some(Value::Long(0)),
+        "vbsunday" => Some(Value::Long(1)),
+        "vbmonday" => Some(Value::Long(2)),
+        "vbtuesday" => Some(Value::Long(3)),
+        "vbwednesday" => Some(Value::Long(4)),
+        "vbthursday" => Some(Value::Long(5)),
+        "vbfriday" => Some(Value::Long(6)),
+        "vbsaturday" => Some(Value::Long(7)),
+        "vbusesystem" => Some(Value::Long(0)),
+        "vbfirstjan1" => Some(Value::Long(1)),
+        "vbfirstfourdays" => Some(Value::Long(2)),
+        "vbfirstfullweek" => Some(Value::Long(3)),
+        "vbgeneraldate" => Some(Value::Long(0)),
+        "vblongdate" => Some(Value::Long(1)),
+        "vbshortdate" => Some(Value::Long(2)),
+        "vblongtime" => Some(Value::Long(3)),
+        "vbshorttime" => Some(Value::Long(4)),
+        "vbtrue" => Some(Value::Long(-1)),
+        "vbfalse" => Some(Value::Long(0)),
+        "vbusedefault" => Some(Value::Long(-2)),
+        "vbobjecterror" => Some(Value::Long(-2_147_221_504)),
         "vbusecompareoption" => Some(Value::Integer(-1)),
         "vbbinarycompare" => Some(Value::Integer(0)),
         "vbtextcompare" => Some(Value::Integer(1)),
@@ -4375,6 +4491,137 @@ fn intrinsic_constant(name: &str) -> Option<Value> {
         "vbno" => Some(Value::Long(7)),
         _ => None,
     }
+}
+/// The parser bounds nesting depth, so recursion here is bounded too.
+fn for_each_statement<'a>(body: &'a [ast::Statement], visit: &mut dyn FnMut(&'a ast::Statement)) {
+    use ast::StatementKind as K;
+    for statement in body {
+        visit(statement);
+        match &statement.kind {
+            K::If {
+                arms, otherwise, ..
+            } => {
+                for arm in arms {
+                    for_each_statement(&arm.body, visit);
+                }
+                for_each_statement(otherwise, visit);
+            }
+            K::With { body, .. } => for_each_statement(body, visit),
+            K::ForEach(looped) => for_each_statement(&looped.body, visit),
+            K::For(looped) => for_each_statement(&looped.body, visit),
+            K::DoLoop(looped) => for_each_statement(&looped.body, visit),
+            K::Select(select) => {
+                for arm in &select.arms {
+                    for_each_statement(&arm.body, visit);
+                }
+                for_each_statement(&select.otherwise, visit);
+            }
+            _ => {}
+        }
+    }
+}
+/// `&HFF` and `&O17`. Without a type character, a value that fits 16 bits is an Integer,
+/// so `&HFFFF` is -1.
+fn radix_literal(raw: &str) -> Option<Value> {
+    let body = raw.get(1..)?;
+    let radix = match body.chars().next()? {
+        'h' | 'H' => 16,
+        'o' | 'O' => 8,
+        _ => return None,
+    };
+    let body = body.get(1..)?;
+    let (digits, long) = match body.chars().last()? {
+        '&' => (body.get(..body.len() - 1)?, true),
+        '%' => (body.get(..body.len() - 1)?, false),
+        _ => (body, false),
+    };
+    let number = u32::from_str_radix(digits, radix).ok()?;
+    match u16::try_from(number) {
+        Ok(short) if !long => Some(Value::Integer(short.cast_signed())),
+        _ => Some(Value::Long(number.cast_signed())),
+    }
+}
+/// A `#...#` literal as a date serial: `m/d/yyyy` or `yyyy-mm-dd`, a time, or both.
+fn date_literal(raw: &str) -> Option<f64> {
+    let body = raw.trim_matches('#').trim().to_ascii_lowercase();
+    let mut days = 0.0;
+    let mut seconds = 0u32;
+    let mut half = None;
+    let mut parts = 0;
+    for part in body.split_whitespace() {
+        parts += 1;
+        let (part, marker) = match part.strip_suffix("am") {
+            Some(rest) => (rest, Some(false)),
+            None => match part.strip_suffix("pm") {
+                Some(rest) => (rest, Some(true)),
+                None => (part, None),
+            },
+        };
+        half = marker.or(half);
+        if part.contains(['/', '-']) {
+            let fields: Vec<i64> = part.split(['/', '-']).map(|field| field.parse().ok()).collect::<Option<_>>()?;
+            let [a, b, c] = fields[..] else { return None };
+            let (year, month, day) = if a > 31 { (a, b, c) } else { (c, a, b) };
+            let year = match year {
+                0..=29 => year + 2000,
+                30..=99 => year + 1900,
+                other => other,
+            };
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+            let length = match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 => 28 + i64::from(leap),
+                _ => return None,
+            };
+            if !(100..=9999).contains(&year) || !(1..=length).contains(&day) {
+                return None;
+            }
+            // Days from 1899-12-30, counting years from March so February ends them.
+            let y = if month <= 2 { year - 1 } else { year };
+            let era = y.div_euclid(400);
+            let of_era = y - era * 400;
+            let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+            let since_1970 = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+            days = f64::from(i32::try_from(since_1970 + 25_569).ok()?);
+        } else if !part.is_empty() {
+            let fields: Vec<u32> = part.split(':').map(|field| field.parse().ok()).collect::<Option<_>>()?;
+            let (hour, minute, second) = match fields[..] {
+                [h] => (h, 0, 0),
+                [h, m] => (h, m, 0),
+                [h, m, s] => (h, m, s),
+                _ => return None,
+            };
+            if hour > 23 || minute > 59 || second > 59 {
+                return None;
+            }
+            seconds = hour * 3600 + minute * 60 + second;
+        }
+    }
+    if let Some(afternoon) = half {
+        let hour = seconds / 3600;
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        seconds = seconds % 3600 + (hour % 12 + if afternoon { 12 } else { 0 }) * 3600;
+    }
+    let time = f64::from(seconds) / 86_400.0;
+    (parts > 0).then(|| if days < 0.0 { days - time } else { days + time })
+}
+/// The `Constants` module's strings.
+fn text_constant(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "vbcr" => "\r",
+        "vblf" => "\n",
+        "vbcrlf" | "vbnewline" => "\r\n",
+        "vbtab" => "\t",
+        "vbback" => "\u{8}",
+        "vbformfeed" => "\u{c}",
+        "vbverticaltab" => "\u{b}",
+        "vbnullchar" => "\0",
+        "vbnullstring" => "",
+        _ => return None,
+    })
 }
 pub fn module_name(module: &ast::Module) -> String {
     module
@@ -4465,6 +4712,26 @@ fn literal(
                 &literal(right, references, symbols)?,
             )
             .map_err(|_| err("invalid constant expression", expr.span));
+        }
+        ast::ExprKind::Number(raw) if raw.starts_with('#') => {
+            Value::Date(date_literal(raw).ok_or_else(|| err("invalid date literal", expr.span))?)
+        }
+        ast::ExprKind::Number(raw) if raw.starts_with('&') => {
+            radix_literal(raw).ok_or_else(|| err("integer literal out of supported range", expr.span))?
+        }
+        ast::ExprKind::Number(raw) if raw.ends_with('#') || raw.ends_with('!') => {
+            let number: f64 = raw
+                .get(..raw.len() - 1)
+                .and_then(|digits| digits.replace(['d', 'D'], "e").parse().ok())
+                .filter(|number: &f64| number.is_finite())
+                .ok_or_else(|| err("numeric literal out of supported range", expr.span))?;
+            if raw.ends_with('#') {
+                Value::Double(number)
+            } else if (number as f32).is_finite() {
+                Value::Single(number as f32)
+            } else {
+                return Err(err("Single literal overflow", expr.span));
+            }
         }
         ast::ExprKind::Number(raw) => {
             let (digits, suffix) = if raw.ends_with('%') || raw.ends_with('&') {

@@ -3644,6 +3644,23 @@ impl Session {
                 caller.pc.0 = caller.pc.0.checked_add(1).ok_or_else(resource)?;
             }
             I::Invoke(site) => self.invoke(host, site)?,
+            I::Halt => {
+                if !self.suspended_invocations.is_empty() {
+                    return Err(Diagnostic::new(
+                        "VBA0100",
+                        "UNSUPPORTED: End inside an event raised by running code",
+                    ));
+                }
+                // `End` stops everything and forgets all project state.
+                self.persistent.clear();
+                self.event_connections.clear();
+                self.next_connection = 0;
+                self.callbacks.clear();
+                self.callback_outputs.clear();
+                self.preserve_instances = false;
+                self.cleanup();
+                self.state = Outcome::Completed(ReturnValue::Sub);
+            }
             I::Stop => {
                 self.advance()?;
                 self.pause(PauseReason::Stop)?;
@@ -4579,6 +4596,7 @@ fn runtime_diagnostic(error: runtime::Error) -> Diagnostic {
 fn binary_name(op: ir::BinaryOp) -> &'static str {
     match op {
         ir::BinaryOp::Is => "is",
+        ir::BinaryOp::Like => "like",
         ir::BinaryOp::Add => "+",
         ir::BinaryOp::Subtract => "-",
         ir::BinaryOp::Multiply => "*",

@@ -320,8 +320,8 @@ fn unsupported_and_invalid_binding_never_produces_verified_program() -> Result<(
             "unknown named",
         ),
         (
-            "Function Answer() As Long\nEnd Function\nSub F(Optional x As Long)\nEnd Sub",
-            "typed Optional",
+            "Function Answer() As Long\nEnd Function\nSub F(Optional x As Long, y As Long)\nEnd Sub",
+            "required parameter after Optional",
         ),
         (
             "Function Answer() As Long\nDim i As Long\nFor i=1 To 2\nNext j\nEnd Function",
@@ -340,12 +340,12 @@ fn unsupported_and_invalid_binding_never_produces_verified_program() -> Result<(
             "declared type",
         ),
         (
-            "Function Answer() As Long\nAnswer=&H10\nEnd Function",
-            "numeric literal",
+            "Function Answer() As Long\nAnswer=&H100000000\nEnd Function",
+            "integer literal out of supported range",
         ),
         (
-            "Function Answer() As Long\nDim i As Long\nFor i=2 To 1 Step -1\nNext i\nEnd Function",
-            "nonpositive/nonintegral",
+            "Function Answer() As Long\nConst i = 1\nFor i=1 To 2\nNext i\nEnd Function",
+            "not writable",
         ),
     ] {
         let result = compile(&source(text)?, &CompileOptions::default());

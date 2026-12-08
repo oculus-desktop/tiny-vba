@@ -1575,7 +1575,7 @@ fn procedure(
                 stack.push(Stack::Value);
             }
             Instruction::Binary(op) => {
-                if *op == BinaryOp::Is {
+                if matches!(op, BinaryOp::Is | BinaryOp::Like) {
                     if p.ir_version < IR7_VERSION {
                         return Err(invalid("object identity requires IR 7"));
                     }
@@ -1691,6 +1691,7 @@ fn procedure(
                     stack.push(Stack::Value);
                 }
             }
+            Instruction::Halt => empty(&stack)?,
             Instruction::Stop => {
                 feature(p, caps, "debug-stop")?;
                 empty(&stack)?;

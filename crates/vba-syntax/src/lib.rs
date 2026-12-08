@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod ast;
 mod attributes;
+mod directives;
 pub use attributes::attribute_integer;
 mod lexer;
 mod parser;

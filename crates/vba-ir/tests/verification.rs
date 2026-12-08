@@ -428,7 +428,7 @@ fn feature_profile_version_opcode_operator_and_conversion_gates_are_checked() ->
 fn all_binary_and_unary_tags_and_stack_instructions_have_structural_evidence() -> TestResult {
     for op in BINARY_OPS {
         let mut p = base()?;
-        if op == BinaryOp::Is {
+        if matches!(op, BinaryOp::Is | BinaryOp::Like) {
             p.ir_version = IR7_VERSION;
             p.profile = "ir7-structural".into();
             p.required_features.insert("project-classes-v7".into());

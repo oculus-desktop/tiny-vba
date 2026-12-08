@@ -101,8 +101,9 @@ pub enum BinaryOp {
     Xor,
     Eqv,
     Imp,
+    Like,
 }
-pub const BINARY_OPS: [BinaryOp; 20] = [
+pub const BINARY_OPS: [BinaryOp; 21] = [
     BinaryOp::Is,
     BinaryOp::Add,
     BinaryOp::Subtract,
@@ -123,6 +124,7 @@ pub const BINARY_OPS: [BinaryOp; 20] = [
     BinaryOp::Xor,
     BinaryOp::Eqv,
     BinaryOp::Imp,
+    BinaryOp::Like,
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Opcode {
@@ -141,6 +143,7 @@ pub enum Opcode {
     Resume,
     ErrGet,
     ErrClear,
+    Halt,
     Raise,
     Intrinsic,
     IntrinsicCall,
@@ -163,7 +166,8 @@ pub enum Opcode {
     Stop,
     Return,
 }
-pub const OPCODES: [Opcode; 36] = [
+pub const OPCODES: [Opcode; 37] = [
+    Opcode::Halt,
     Opcode::DefaultInstance,
     Opcode::NewInstance,
     Opcode::EnumerationInit,
@@ -247,6 +251,7 @@ pub enum Instruction {
     },
     ErrGet(String),
     ErrClear,
+    Halt,
     Raise(u16),
     Intrinsic {
         function: vba_values::Intrinsic,
@@ -305,6 +310,7 @@ impl Instruction {
             Self::Resume { .. } => Opcode::Resume,
             Self::ErrGet(_) => Opcode::ErrGet,
             Self::ErrClear => Opcode::ErrClear,
+            Self::Halt => Opcode::Halt,
             Self::Raise(_) => Opcode::Raise,
             Self::Intrinsic { .. } => Opcode::Intrinsic,
             Self::IntrinsicCall { .. } => Opcode::IntrinsicCall,
@@ -606,6 +612,7 @@ impl Capabilities {
         caps.instructions.remove(&Opcode::NewInstance);
         caps.instructions.remove(&Opcode::DefaultInstance);
         caps.binary.remove(&BinaryOp::Is);
+        caps.binary.remove(&BinaryOp::Like);
         caps
     }
     pub fn ir7_structural() -> Self {

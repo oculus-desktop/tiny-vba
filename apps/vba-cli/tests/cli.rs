@@ -361,12 +361,12 @@ fn scenario_runner_rejects_invalid_source_and_fails_on_budget_exhaustion()
             2,
         ),
         (
-            "Function Answer() As Long\nAnswer=&H2A\nEnd Function",
+            "Declare Sub Sleep Lib \"kernel32\" ()\nFunction Answer() As Long\nEnd Function",
             "UNSUPPORTED",
             0,
         ),
         (
-            "Function Answer() As Double\nAnswer=1.5#\nEnd Function",
+            "Option Database\nFunction Answer() As Double\nEnd Function",
             "UNSUPPORTED",
             0,
         ),

@@ -37,7 +37,7 @@ conversion/codepage operations and locale-dependent Date formatting are explicit
 ## Arguments, arrays and storage
 
 Optional parameters may have constant scalar defaults. An Optional Variant without a default
-receives Missing; a typed Optional requires a default. Named arguments bind case-insensitively,
+receives Missing; a typed Optional without a default receives zero, "", False or Nothing. Named arguments bind case-insensitively,
 reject duplicates/unknown names, and preserve source evaluation order before reordering.
 Omitted arguments receive defaults; required arguments cannot be omitted. The IR ABI remains a
 complete positional signature: optionality is elaborated in the compiler. Launch parameters still
@@ -68,8 +68,16 @@ restoration does not implement rollback. State is owned by the Session/caller, n
 array element of a record type is auto-instancing. Field access, `With`, nested records and
 ByRef passing behave as in VBA. Copying a whole record with `=` is refused at run time.
 
-The profile still explicitly refuses nested arrays, Static procedure modifiers,
-ReDim without an explicitly declared array, additional literal forms and locale-sensitive behavior.
+`ReDim` of an undeclared name declares a dynamic array. Everyday forms also accepted: hex, octal
+and date literals, `#` and `!` suffixes, type characters on declarations, conditional compilation
+(with the constants of 64-bit Excel for Windows), `[A1]`, `Like`, `Enum`, `TypeOf ... Is` (by type
+name; there are no interfaces), a bare `End`, and a `For` step of either sign. `New Collection` asks
+the host for `CreateObject("VBA.Collection")` and the variable is typed Object; one declared
+`As New Collection` is created at its declaration, or for a module variable on entry to a procedure
+of that module.
+
+The profile still explicitly refuses nested arrays, Static procedure modifiers and
+locale-sensitive behavior.
 ParamArray must be final and cannot be Optional, explicitly ByRef/ByVal or named. Whole-array
 source parameters are required ByRef. Named array-cell arguments are supported through canonical
 reference capture; indices evaluate once in source order, and later resizes invalidate the saved
@@ -89,7 +97,7 @@ IsError, IsObject, IsArray, VarType, TypeName, CInt, CLng, CLngLng, CByte, CSng,
 CBool, CStr, CVar, Len, Abs, Int, Fix, Sgn, Round, Left, Right, Mid, Trim, LCase, UCase, Asc, Chr,
 InStr, Replace, Split, Join, Array, LBound and UBound. Binary string comparison is supported;
 locale-dependent comparison is refused. Debug.Print captures UTF-16 records in `Session::output()`;
-comma-separated arguments are tab-separated in this profile. Semicolon formatting, output sinks,
+comma- or semicolon-separated arguments are tab-separated in this profile. Print zones, output sinks,
 formatting/date-text functions and ambient IO intrinsics are not enabled.
 
 ## Error state and resumption

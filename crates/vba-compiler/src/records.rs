@@ -15,7 +15,12 @@ pub(crate) fn lower(modules: &[ast::ParseResult]) -> Result<Cow<'_, [ast::ParseR
         .flat_map(|parsed| &parsed.module.types)
         .map(|record| record.name.key())
         .collect();
-    if names.is_empty() {
+    let enums: BTreeSet<String> = modules
+        .iter()
+        .flat_map(|parsed| &parsed.module.enums)
+        .map(ast::Name::key)
+        .collect();
+    if names.is_empty() && enums.is_empty() {
         return Ok(Cow::Borrowed(modules));
     }
     if names.len() > 128 {
@@ -53,10 +58,38 @@ pub(crate) fn lower(modules: &[ast::ParseResult]) -> Result<Cow<'_, [ast::ParseR
     for parsed in &mut lowered {
         declarations(&mut parsed.module.declarations, &names);
         for procedure in &mut parsed.module.procedures {
-            statements(&mut procedure.body, &names);
+            each_declaration(&mut procedure.body, &mut |declaration| {
+                declarations(std::slice::from_mut(declaration), &names);
+            });
+        }
+    }
+    if !enums.is_empty() {
+        for parsed in &mut lowered {
+            enumerations(&mut parsed.module, &enums);
         }
     }
     Ok(Cow::Owned(lowered))
+}
+
+/// A variable, parameter or result of an `Enum` type is a `Long`.
+fn enumerations(module: &mut ast::Module, enums: &BTreeSet<String>) {
+    let long = |ty: &mut Option<ast::Name>| {
+        if let Some(ty) = ty
+            && enums.contains(&ty.key())
+        {
+            ty.spelling = "Long".into();
+        }
+    };
+    for declaration in &mut module.declarations {
+        long(&mut declaration.ty);
+    }
+    for procedure in &mut module.procedures {
+        long(&mut procedure.result_type);
+        for parameter in &mut procedure.parameters {
+            long(&mut parameter.ty);
+        }
+        each_declaration(&mut procedure.body, &mut |declaration| long(&mut declaration.ty));
+    }
 }
 
 fn declarations(declared: &mut [ast::Declaration], names: &BTreeSet<String>) {
@@ -73,28 +106,28 @@ fn declarations(declared: &mut [ast::Declaration], names: &BTreeSet<String>) {
 }
 
 /// The parser bounds nesting depth, so recursion here is bounded too.
-fn statements(body: &mut [ast::Statement], names: &BTreeSet<String>) {
+fn each_declaration(body: &mut [ast::Statement], apply: &mut dyn FnMut(&mut ast::Declaration)) {
     use ast::StatementKind as K;
     for statement in body {
         match &mut statement.kind {
-            K::Declare(declared) => declarations(declared, names),
+            K::Declare(declared) => declared.iter_mut().for_each(&mut *apply),
             K::If {
                 arms, otherwise, ..
             } => {
                 for arm in arms {
-                    statements(&mut arm.body, names);
+                    each_declaration(&mut arm.body, apply);
                 }
-                statements(otherwise, names);
+                each_declaration(otherwise, apply);
             }
-            K::With { body, .. } => statements(body, names),
-            K::ForEach(looped) => statements(&mut looped.body, names),
-            K::For(looped) => statements(&mut looped.body, names),
-            K::DoLoop(looped) => statements(&mut looped.body, names),
+            K::With { body, .. } => each_declaration(body, apply),
+            K::ForEach(looped) => each_declaration(&mut looped.body, apply),
+            K::For(looped) => each_declaration(&mut looped.body, apply),
+            K::DoLoop(looped) => each_declaration(&mut looped.body, apply),
             K::Select(select) => {
                 for arm in &mut select.arms {
-                    statements(&mut arm.body, names);
+                    each_declaration(&mut arm.body, apply);
                 }
-                statements(&mut select.otherwise, names);
+                each_declaration(&mut select.otherwise, apply);
             }
             _ => {}
         }

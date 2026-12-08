@@ -8,6 +8,26 @@ use vba_syntax as ast;
 use vba_values::{ScalarKind, Value};
 type Result<T> = std::result::Result<T, Diagnostic>;
 mod records;
+/// The loop test for a step known at compile time.
+fn constant_direction(step: &bound::Expr) -> Option<&'static str> {
+    let negative = |value: &Value| match value {
+        Value::Byte(_) => Some(false),
+        Value::Integer(n) => Some(*n < 0),
+        Value::Long(n) => Some(*n < 0),
+        Value::Double(n) => Some(*n < 0.0),
+        _ => None,
+    };
+    let down = match &step.kind {
+        bound::ExprKind::Constant(value) => negative(value)?,
+        bound::ExprKind::Unary { op, value } if op == "-" => match &value.kind {
+            bound::ExprKind::Constant(value) => !negative(value)?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(if down { ">=" } else { "<=" })
+}
+
 fn error(message: &str) -> Diagnostic {
     Diagnostic::new("VBA0120", message)
 }
@@ -1366,8 +1386,22 @@ impl Builder<'_> {
                 self.emit(block, ir::Instruction::Unary(op))
             }
             bound::ExprKind::Binary { op, left, right } => {
-                self.expr(block, left)?;
-                self.expr(block, right)?;
+                // `Like` under `Option Compare Text` ignores case.
+                let fold = op == "like"
+                    && self.compare_mode()? == vba_values::IntrinsicComparisonMode::Text;
+                for side in [left, right] {
+                    self.expr(block, side)?;
+                    if fold {
+                        self.feature("intrinsics-v2");
+                        self.emit(
+                            block,
+                            ir::Instruction::Intrinsic {
+                                function: vba_values::Intrinsic::LCase,
+                                arguments: 1,
+                            },
+                        )?;
+                    }
+                }
                 self.binary(block, op, expr.span)
             }
         }
@@ -1378,6 +1412,10 @@ impl Builder<'_> {
             "is" => {
                 self.feature("project-classes-v7");
                 ir::BinaryOp::Is
+            }
+            "like" => {
+                self.feature("project-classes-v7");
+                ir::BinaryOp::Like
             }
             "+" => ir::BinaryOp::Add,
             "-" => ir::BinaryOp::Subtract,
@@ -1631,16 +1669,31 @@ impl Builder<'_> {
                         .ok_or_else(|| error("For resume block"))?
                         .resume = Some(next);
                 }
+                // A constant step fixes the direction here; otherwise its sign decides each time:
+                // (counter <= limit And step >= 0) Or (counter >= limit And step < 0)
+                let direction = constant_direction(step);
                 for header in [first_test, later_test] {
-                    self.emit(
-                        header,
-                        ir::Instruction::ReadLocal(ir::LocalSlot(idx(*counter)?)),
-                    )?;
-                    self.emit(
-                        header,
-                        ir::Instruction::ReadLocal(ir::LocalSlot(idx(limit_slot)?)),
-                    )?;
-                    self.binary(header, "<=", site.span)?;
+                    let operands = [*counter, limit_slot];
+                    let mut compare = |state: &mut Self, op: &str| {
+                        for slot in operands {
+                            state.emit(header, ir::Instruction::ReadLocal(ir::LocalSlot(idx(slot)?)))?;
+                        }
+                        state.binary(header, op, site.span)
+                    };
+                    if let Some(op) = direction {
+                        compare(self, op)?;
+                    } else {
+                        for (order, sign, join) in [("<=", ">=", false), (">=", "<", true)] {
+                            compare(self, order)?;
+                            self.emit(header, ir::Instruction::ReadLocal(ir::LocalSlot(idx(step_slot)?)))?;
+                            self.constant(header, &Value::Integer(0))?;
+                            self.binary(header, sign, site.span)?;
+                            self.binary(header, "and", site.span)?;
+                            if join {
+                                self.binary(header, "or", site.span)?;
+                            }
+                        }
+                    }
                     self.emit(
                         header,
                         ir::Instruction::Branch {
@@ -1805,6 +1858,9 @@ impl Builder<'_> {
                         };
                         self.jump(block, target)?;
                         return Ok(block);
+                    }
+                    bound::StatementKind::Halt => {
+                        self.emit(block, ir::Instruction::Halt)?;
                     }
                     bound::StatementKind::Stop => {
                         self.feature("debug-stop");

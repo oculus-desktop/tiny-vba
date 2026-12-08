@@ -20,6 +20,8 @@ pub struct Module {
     pub declarations: Vec<Declaration>,
     pub procedures: Vec<Procedure>,
     pub types: Vec<RecordType>,
+    /// Names of `Enum` blocks, whose members are among the declarations.
+    pub enums: Vec<Name>,
 }
 /// A `Type ... End Type` block.
 #[derive(Clone, Debug)]
@@ -178,6 +180,8 @@ pub enum StatementKind {
     Select(Box<SelectCase>),
     Exit(ExitKind),
     Stop,
+    /// A bare `End`.
+    End,
     Randomize(Option<Expr>),
 }
 #[derive(Clone, Debug)]

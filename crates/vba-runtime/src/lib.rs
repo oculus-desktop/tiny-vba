@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 mod calendar;
+mod like;
 mod coercion;
 pub use coercion::{intrinsic, intrinsic_extended};
 use vba_values::{ScalarKind, Value, VbaDecimal, VbaString};
@@ -749,6 +750,9 @@ pub fn unary(op: &str, value: &Value) -> Result<Value> {
     }
 }
 pub fn binary(op: &str, left: &Value, right: &Value) -> Result<Value> {
+    if op == "like" {
+        return like::like(left, right);
+    }
     if op == "is" {
         return match (left, right) {
             (Value::Object(a), Value::Object(b)) => Ok(Value::Boolean(a == b)),
