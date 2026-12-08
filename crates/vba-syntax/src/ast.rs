@@ -19,6 +19,13 @@ pub struct Module {
     pub options: Vec<ModuleOption>,
     pub declarations: Vec<Declaration>,
     pub procedures: Vec<Procedure>,
+    pub types: Vec<RecordType>,
+}
+/// A `Type ... End Type` block.
+#[derive(Clone, Debug)]
+pub struct RecordType {
+    pub name: Name,
+    pub fields: Vec<Declaration>,
 }
 #[derive(Clone, Debug)]
 pub struct Name {

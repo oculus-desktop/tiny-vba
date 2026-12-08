@@ -64,7 +64,11 @@ invocation; `restore_project()` imports it before the first instruction, matchin
 exact source identities/text. Starting fresh resets state. Completed writes survive failure;
 restoration does not implement rollback. State is owned by the Session/caller, never a process global.
 
-The profile still explicitly refuses nested arrays, UDT fields, Static procedure modifiers,
+`Type ... End Type` records are lowered to classes with public fields, and every variable or
+array element of a record type is auto-instancing. Field access, `With`, nested records and
+ByRef passing behave as in VBA. Copying a whole record with `=` is refused at run time.
+
+The profile still explicitly refuses nested arrays, Static procedure modifiers,
 ReDim without an explicitly declared array, additional literal forms and locale-sensitive behavior.
 ParamArray must be final and cannot be Optional, explicitly ByRef/ByVal or named. Whole-array
 source parameters are required ByRef. Named array-cell arguments are supported through canonical

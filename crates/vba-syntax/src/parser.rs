@@ -46,6 +46,7 @@ pub fn parse(source: &SourceFile, kind: ModuleKind) -> PResult<ParseResult> {
         options: Vec::new(),
         declarations: Vec::new(),
         procedures: Vec::new(),
+        types: Vec::new(),
     };
     // Lexical failures retain the lossless token stream, without claiming a valid recovered AST.
     parser.module(&mut module);
@@ -387,11 +388,15 @@ impl Parser<'_> {
             module.declarations.extend(declarations);
             return Ok(());
         }
+        if self.eat("Type") {
+            let record = self.record_type()?;
+            module.types.push(record);
+            return Ok(());
+        }
         if visibility != Visibility::Default {
             if self.at("Declare")
                 || self.at("Property")
                 || self.at("Event")
-                || self.at("Type")
                 || self.at("Enum")
             {
                 return Err(self.unsupported("declaration kind"));
@@ -402,6 +407,28 @@ impl Parser<'_> {
             return Ok(());
         }
         Err(self.unsupported("module declaration"))
+    }
+    fn record_type(&mut self) -> PResult<RecordType> {
+        let name = self.name()?;
+        self.boundary()?;
+        let mut fields = Vec::new();
+        while !self.eat("End") {
+            if self.token().kind == TokenKind::Eof || fields.len() >= 256 {
+                return Err(self.error("unterminated or oversized Type"));
+            }
+            let mut declared = self.declarations(Visibility::Public, false)?;
+            if declared.len() != 1 || declared.iter().any(|d| d.auto_new || d.with_events) {
+                return Err(self.error("a Type declares one plain field per line"));
+            }
+            fields.append(&mut declared);
+            self.boundary()?;
+        }
+        self.require("Type")?;
+        self.boundary()?;
+        if fields.is_empty() {
+            return Err(self.error("Type requires a field"));
+        }
+        Ok(RecordType { name, fields })
     }
     fn metadata_boundary(&mut self) -> PResult<()> {
         if self.token().kind == TokenKind::Newline {

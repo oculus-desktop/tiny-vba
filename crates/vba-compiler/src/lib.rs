@@ -7,6 +7,7 @@ use vba_semantics as bound;
 use vba_syntax as ast;
 use vba_values::{ScalarKind, Value};
 type Result<T> = std::result::Result<T, Diagnostic>;
+mod records;
 fn error(message: &str) -> Diagnostic {
     Diagnostic::new("VBA0120", message)
 }
@@ -80,6 +81,8 @@ pub fn compile_modules(
     {
         return Err(error("invalid entry/revision/profile identifier"));
     }
+    let lowered = records::lower(modules)?;
+    let modules = lowered.as_ref();
     let program = bound::bind_with_generated_code(
         modules,
         &options.entry,
