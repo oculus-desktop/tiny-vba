@@ -305,7 +305,7 @@ pub fn compile_modules(
         let exit = builder.block(procedure.end, ir::SiteRole::SyntheticExit, false)?;
         builder.emit(exit, ir::Instruction::Return)?;
         builder.record(&procedure.body)?;
-        let entry = builder.sequence(&procedure.body, exit, None, exit)?;
+        let entry = builder.sequence(&procedure.body, exit, LoopExits::default(), exit)?;
         push(&mut procedures, builder.finish(procedure, entry)?)?;
     }
     drop(raw_keys);
@@ -584,6 +584,12 @@ struct Block {
     calls: Vec<(usize, ir::CallSite)>,
     foreign: Vec<(usize, ir::ForeignSite)>,
 }
+/// Where `Exit For` and `Exit Do` go from the statement being lowered.
+#[derive(Clone, Copy, Default)]
+struct LoopExits {
+    for_exit: Option<usize>,
+    do_exit: Option<usize>,
+}
 struct Builder<'a> {
     retain_standard_defaults: bool,
     procedure: ir::ProcedureId,
@@ -673,6 +679,23 @@ impl Builder<'_> {
                 | bound::StatementKind::ForEach { body, next, .. } => {
                     self.record(body)?;
                     self.statement(*next)?;
+                }
+                bound::StatementKind::DoLoop { body, end, .. } => {
+                    self.record(body)?;
+                    self.statement(*end)?;
+                }
+                bound::StatementKind::Select {
+                    arms,
+                    otherwise,
+                    end,
+                    ..
+                } => {
+                    for arm in arms {
+                        self.statement(arm.site)?;
+                        self.record(&arm.body)?;
+                    }
+                    self.record(otherwise)?;
+                    self.statement(*end)?;
                 }
                 _ => (),
             }
@@ -1417,16 +1440,37 @@ impl Builder<'_> {
             },
         )
     }
+    fn test(
+        &mut self,
+        block: usize,
+        condition: &bound::LoopCondition,
+        again: usize,
+        done: usize,
+    ) -> Result<()> {
+        self.expr(block, &condition.value)?;
+        let (if_true, if_false) = if condition.until {
+            (done, again)
+        } else {
+            (again, done)
+        };
+        self.emit(
+            block,
+            ir::Instruction::Branch {
+                if_true: ir::Pc(idx(if_true)?),
+                if_false: ir::Pc(idx(if_false)?),
+            },
+        )
+    }
     fn sequence(
         &mut self,
         body: &[bound::Statement],
         next: usize,
-        loop_exit: Option<usize>,
+        loops: LoopExits,
         exit: usize,
     ) -> Result<usize> {
         let mut next = next;
         for statement in body.iter().rev() {
-            let entry = self.lower(statement, next, loop_exit, exit)?;
+            let entry = self.lower(statement, next, loops, exit)?;
             self.blocks
                 .get_mut(entry)
                 .ok_or_else(|| error("resume block"))?
@@ -1439,7 +1483,7 @@ impl Builder<'_> {
         &mut self,
         statement: &bound::Statement,
         next: usize,
-        loop_exit: Option<usize>,
+        loops: LoopExits,
         exit: usize,
     ) -> Result<usize> {
         let site = statement.site;
@@ -1461,9 +1505,9 @@ impl Builder<'_> {
                 } else {
                     next
                 };
-                let mut false_target = self.sequence(otherwise, after, loop_exit, exit)?;
+                let mut false_target = self.sequence(otherwise, after, loops, exit)?;
                 for arm in arms.iter().rev() {
-                    let body = self.sequence(&arm.body, after, loop_exit, exit)?;
+                    let body = self.sequence(&arm.body, after, loops, exit)?;
                     let header = self.block(arm.site, ir::SiteRole::Source, true)?;
                     self.blocks
                         .get_mut(header)
@@ -1494,7 +1538,11 @@ impl Builder<'_> {
                 self.jump(cleanup, next)?;
                 let advance = self.block(*next_site, ir::SiteRole::LoopAdvance, true)?;
                 let test = self.block(site, ir::SiteRole::LoopTest, false)?;
-                let body = self.sequence(body, advance, Some(cleanup), exit)?;
+                let inner = LoopExits {
+                    for_exit: Some(cleanup),
+                    ..loops
+                };
+                let body = self.sequence(body, advance, inner, exit)?;
                 self.emit(
                     test,
                     ir::Instruction::EnumerationNext {
@@ -1569,7 +1617,11 @@ impl Builder<'_> {
                 let first_test = self.block(site, ir::SiteRole::LoopTest, false)?;
                 let later_test = self.block(site, ir::SiteRole::LoopTest, true)?;
                 let advance = self.block(*next_site, ir::SiteRole::LoopAdvance, true)?;
-                let body = self.sequence(body, advance, Some(next), exit)?;
+                let inner = LoopExits {
+                    for_exit: Some(next),
+                    ..loops
+                };
+                let body = self.sequence(body, advance, inner, exit)?;
                 for id in [first_test, later_test, advance] {
                     self.blocks
                         .get_mut(id)
@@ -1629,6 +1681,91 @@ impl Builder<'_> {
                 self.jump(init, first_test)?;
                 Ok(init)
             }
+            bound::StatementKind::DoLoop {
+                pre,
+                post,
+                body,
+                end,
+                wend,
+            } => {
+                let head = self.block(site, ir::SiteRole::LoopTest, pre.is_some())?;
+                let tail = self.block(*end, ir::SiteRole::LoopAdvance, true)?;
+                // `Exit Do` inside `While … Wend` leaves the enclosing Do, if any.
+                let inner = LoopExits {
+                    do_exit: if *wend { loops.do_exit } else { Some(next) },
+                    ..loops
+                };
+                let first = self.sequence(body, tail, inner, exit)?;
+                match pre {
+                    Some(condition) => self.test(head, condition, first, next)?,
+                    None => self.jump(head, first)?,
+                }
+                match post {
+                    Some(condition) => self.test(tail, condition, head, next)?,
+                    None => self.jump(tail, head)?,
+                }
+                for id in [head, tail] {
+                    self.blocks
+                        .get_mut(id)
+                        .ok_or_else(|| error("Do resume block"))?
+                        .resume = Some(next);
+                }
+                Ok(head)
+            }
+            bound::StatementKind::Select {
+                subject,
+                arms,
+                otherwise,
+                end,
+            } => {
+                // The subject is evaluated once, however many cases compare it.
+                let slot = self.scratch(ScalarKind::Variant)?;
+                let after = self.block(*end, ir::SiteRole::Source, true)?;
+                self.jump(after, next)?;
+                let mut false_target = self.sequence(otherwise, after, loops, exit)?;
+                for arm in arms.iter().rev() {
+                    let body = self.sequence(&arm.body, after, loops, exit)?;
+                    for (position, test) in arm.tests.iter().enumerate().rev() {
+                        let header = self.block(arm.site, ir::SiteRole::Source, position == 0)?;
+                        self.blocks
+                            .get_mut(header)
+                            .ok_or_else(|| error("Case resume block"))?
+                            .resume = Some(next);
+                        let read = ir::Instruction::ReadLocal(ir::LocalSlot(idx(slot)?));
+                        self.emit(header, read.clone())?;
+                        match test {
+                            bound::CaseTest::Value(value) => {
+                                self.expr(header, value)?;
+                                self.binary(header, "=", value.span)?;
+                            }
+                            bound::CaseTest::Compare(op, value) => {
+                                self.expr(header, value)?;
+                                self.binary(header, op, value.span)?;
+                            }
+                            bound::CaseTest::Range(low, high) => {
+                                self.expr(header, low)?;
+                                self.binary(header, ">=", low.span)?;
+                                self.emit(header, read)?;
+                                self.expr(header, high)?;
+                                self.binary(header, "<=", high.span)?;
+                                self.binary(header, "and", high.span)?;
+                            }
+                        }
+                        self.emit(
+                            header,
+                            ir::Instruction::Branch {
+                                if_true: ir::Pc(idx(body)?),
+                                if_false: ir::Pc(idx(false_target)?),
+                            },
+                        )?;
+                        false_target = header;
+                    }
+                }
+                let init = self.block(site, ir::SiteRole::Source, true)?;
+                self.store(init, slot, subject, false)?;
+                self.jump(init, false_target)?;
+                Ok(init)
+            }
             _ => {
                 let block = self.block(
                     site,
@@ -1654,14 +1791,16 @@ impl Builder<'_> {
                         }
                     }
                     bound::StatementKind::Exit(kind) => {
-                        self.jump(
-                            block,
-                            if *kind == ast::ExitKind::For {
-                                loop_exit.ok_or_else(|| error("Exit For invariant"))?
-                            } else {
-                                exit
-                            },
-                        )?;
+                        let target = match kind {
+                            ast::ExitKind::For => loops
+                                .for_exit
+                                .ok_or_else(|| error("Exit For invariant"))?,
+                            ast::ExitKind::Do => {
+                                loops.do_exit.ok_or_else(|| error("Exit Do invariant"))?
+                            }
+                            _ => exit,
+                        };
+                        self.jump(block, target)?;
                         return Ok(block);
                     }
                     bound::StatementKind::Stop => {

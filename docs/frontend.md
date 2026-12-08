@@ -55,6 +55,7 @@ headers are not executable statement sites. IDs are snapshot-local, not stable a
 | Calls | Partial: explicit Call, implicit calls, expression applications, named and omitted argument syntax; preserve parenthesized arguments for later ByRef binding |
 | Statements | Partial: Let/Set/implicit assignment, multiline If/ElseIf/Else, single-line If with colon lists, numeric For/To/Step/Next, `With`/`End With` blocks, Exit Sub/Function/For and Stop |
 | Later grammar (historical first-slice limits; see extensions below) | For Each, Do/While, Select Case, Property procedures, Type/Enum, As New, fixed-length types, conditional compilation, date/bracketed/non-ASCII identifiers, designer blocks, file/DLL/event statements remain unsupported |
+| Added in the Oculus Desktop fork | `Do … Loop` (`While`/`Until` at either end), `While … Wend`, `Exit Do` and `Select Case` (values, lists, `To` ranges, `Is` comparisons, `Case Else`) are supported |
 | Qualified declared types (new M1.1) | One library qualifier, e.g. `As HostLib.Mode`; original source span retained including whitespace. Binder requires an explicitly registered type; parsing does not imply nominal object support |
 | Semantic checks | Not implemented: scope/name/type resolution, argument legality, Option enforcement, matching Next variable, Exit context, constant evaluation, host member validity |
 

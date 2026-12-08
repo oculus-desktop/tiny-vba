@@ -689,7 +689,9 @@ impl Parser<'_> {
         let mut body = Vec::new();
         self.separators();
         while self.token().kind != TokenKind::Eof
-            && !["End", "Else", "ElseIf", "Next"].iter().any(|s| self.at(s))
+            && !["End", "Else", "ElseIf", "Next", "Loop", "Wend", "Case"]
+                .iter()
+                .any(|s| self.at(s))
             && self.diagnostics.len() < MAX_DIAGNOSTICS
         {
             let before = self.pos;
@@ -812,6 +814,12 @@ impl Parser<'_> {
             return self.with_statement(start, site);
         } else if self.eat("For") {
             return self.for_statement(start, site);
+        } else if self.eat("Do") {
+            return self.do_statement(start, site);
+        } else if self.eat("While") {
+            return self.while_statement(start, site);
+        } else if self.eat("Select") {
+            return self.select_statement(start, site);
         } else if self.at("Load") || self.at("Unload") {
             let unload = self.eat("Unload");
             if !unload {
@@ -847,6 +855,8 @@ impl Parser<'_> {
                 ExitKind::Property
             } else if self.eat("For") {
                 ExitKind::For
+            } else if self.eat("Do") {
+                ExitKind::Do
             } else {
                 return Err(self.unsupported("Exit target"));
             };
@@ -1015,7 +1025,7 @@ impl Parser<'_> {
             {
                 break;
             }
-            if self.at("If") || self.at("For") {
+            if ["If", "For", "Do", "While", "Select"].iter().any(|s| self.at(s)) {
                 return Err(self.unsupported("nested inline control statement"));
             }
             body.push(self.statement()?);
@@ -1076,6 +1086,115 @@ impl Parser<'_> {
                 body,
                 next,
                 next_counter,
+            })),
+        })
+    }
+    fn loop_condition(&mut self) -> PResult<Option<LoopCondition>> {
+        let until = self.eat("Until");
+        if !until && !self.eat("While") {
+            return Ok(None);
+        }
+        Ok(Some(LoopCondition {
+            value: self.expr(0)?,
+            until,
+        }))
+    }
+    fn do_statement(&mut self, start: Span, mut site: StatementSite) -> PResult<Statement> {
+        let pre = self.loop_condition()?;
+        site.span = self.span(start)?;
+        self.boundary()?;
+        let body = self.block()?;
+        let end_start = self.require("Loop")?.span;
+        let post = self.loop_condition()?;
+        if pre.is_some() && post.is_some() {
+            return Err(self.error("a Do loop takes one condition"));
+        }
+        let end = self.site(self.span(end_start)?)?;
+        Ok(Statement {
+            site,
+            kind: StatementKind::DoLoop(Box::new(DoLoop {
+                pre,
+                post,
+                body,
+                end,
+                wend: false,
+            })),
+        })
+    }
+    fn while_statement(&mut self, start: Span, mut site: StatementSite) -> PResult<Statement> {
+        let value = self.expr(0)?;
+        site.span = self.span(start)?;
+        self.boundary()?;
+        let body = self.block()?;
+        let end_start = self.require("Wend")?.span;
+        let end = self.site(self.span(end_start)?)?;
+        Ok(Statement {
+            site,
+            kind: StatementKind::DoLoop(Box::new(DoLoop {
+                pre: Some(LoopCondition {
+                    value,
+                    until: false,
+                }),
+                post: None,
+                body,
+                end,
+                wend: true,
+            })),
+        })
+    }
+    fn case_test(&mut self) -> PResult<CaseTest> {
+        if self.eat("Is") {
+            let op = ["=", "<>", "<=", ">=", "<", ">"]
+                .into_iter()
+                .find(|op| self.at(op))
+                .ok_or_else(|| self.error("expected a comparison after Is"))?;
+            self.bump();
+            return Ok(CaseTest::Compare(op.into(), self.expr(0)?));
+        }
+        let value = self.expr(0)?;
+        Ok(if self.eat("To") {
+            CaseTest::Range(value, self.expr(0)?)
+        } else {
+            CaseTest::Value(value)
+        })
+    }
+    fn select_statement(&mut self, start: Span, mut site: StatementSite) -> PResult<Statement> {
+        self.require("Case")?;
+        let subject = self.expr(0)?;
+        site.span = self.span(start)?;
+        self.boundary()?;
+        let mut arms = Vec::new();
+        let mut otherwise = Vec::new();
+        while self.at("Case") {
+            let arm_start = self.bump().span;
+            if self.eat("Else") {
+                self.separators();
+                otherwise = self.block()?;
+                break;
+            }
+            let mut tests = vec![self.case_test()?];
+            while self.eat(",") {
+                tests.push(self.case_test()?);
+            }
+            let arm_site = self.site(self.span(arm_start)?)?;
+            self.boundary()?;
+            let body = self.block()?;
+            arms.push(CaseArm {
+                site: arm_site,
+                tests,
+                body,
+            });
+        }
+        let end_start = self.require("End")?.span;
+        self.require("Select")?;
+        let end = self.site(self.span(end_start)?)?;
+        Ok(Statement {
+            site,
+            kind: StatementKind::Select(Box::new(SelectCase {
+                subject,
+                arms,
+                otherwise,
+                end,
             })),
         })
     }

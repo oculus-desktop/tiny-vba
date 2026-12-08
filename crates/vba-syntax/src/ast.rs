@@ -167,6 +167,8 @@ pub enum StatementKind {
     },
     ForEach(Box<ForEachLoop>),
     For(Box<ForLoop>),
+    DoLoop(Box<DoLoop>),
+    Select(Box<SelectCase>),
     Exit(ExitKind),
     Stop,
     Randomize(Option<Expr>),
@@ -183,6 +185,7 @@ pub enum ExitKind {
     Sub,
     Function,
     For,
+    Do,
 }
 #[derive(Clone, Debug)]
 pub struct Argument {
@@ -227,6 +230,46 @@ pub enum ExprKind {
         target: Box<Expr>,
         arguments: Vec<Argument>,
     },
+}
+
+/// `Do … Loop` and `While … Wend`. At most one of `pre` and `post` is present.
+#[derive(Clone, Debug)]
+pub struct DoLoop {
+    pub pre: Option<LoopCondition>,
+    pub post: Option<LoopCondition>,
+    pub body: Vec<Statement>,
+    pub end: StatementSite,
+    /// Written as `While … Wend`, which `Exit Do` does not leave.
+    pub wend: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoopCondition {
+    pub value: Expr,
+    pub until: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SelectCase {
+    pub subject: Expr,
+    pub arms: Vec<CaseArm>,
+    pub otherwise: Vec<Statement>,
+    pub end: StatementSite,
+}
+
+#[derive(Clone, Debug)]
+pub struct CaseArm {
+    pub site: StatementSite,
+    pub tests: Vec<CaseTest>,
+    pub body: Vec<Statement>,
+}
+
+#[derive(Clone, Debug)]
+pub enum CaseTest {
+    Value(Expr),
+    Range(Expr, Expr),
+    /// `Is <op> value`
+    Compare(String, Expr),
 }
 
 #[derive(Clone, Debug)]

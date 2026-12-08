@@ -253,8 +253,38 @@ pub enum StatementKind {
         body: Vec<Statement>,
         next: ast::StatementSite,
     },
+    DoLoop {
+        pre: Option<LoopCondition>,
+        post: Option<LoopCondition>,
+        body: Vec<Statement>,
+        end: ast::StatementSite,
+        wend: bool,
+    },
+    Select {
+        subject: Box<Expr>,
+        arms: Vec<CaseArm>,
+        otherwise: Vec<Statement>,
+        end: ast::StatementSite,
+    },
     Exit(ast::ExitKind),
     Stop,
+}
+#[derive(Clone, Debug)]
+pub struct LoopCondition {
+    pub value: Expr,
+    pub until: bool,
+}
+#[derive(Clone, Debug)]
+pub struct CaseArm {
+    pub site: ast::StatementSite,
+    pub tests: Vec<CaseTest>,
+    pub body: Vec<Statement>,
+}
+#[derive(Clone, Debug)]
+pub enum CaseTest {
+    Value(Expr),
+    Range(Expr, Expr),
+    Compare(String, Expr),
 }
 fn err(message: impl Into<String>, span: Span) -> Diagnostic {
     Diagnostic::new("VBA0110", message).at(span)
@@ -482,6 +512,36 @@ fn preflight(module: &ast::Module, budget: &mut Budget) -> Result<()> {
                 ast::StatementKind::ForEach(f) => {
                     push(&mut pending, (Node::Expr(&f.group), depth + 1), span)?;
                     for st in &f.body {
+                        push(&mut pending, (Node::Statement(st), depth + 1), span)?;
+                    }
+                }
+                ast::StatementKind::DoLoop(l) => {
+                    for condition in l.pre.iter().chain(&l.post) {
+                        push(&mut pending, (Node::Expr(&condition.value), depth + 1), span)?;
+                    }
+                    for st in &l.body {
+                        push(&mut pending, (Node::Statement(st), depth + 1), span)?;
+                    }
+                }
+                ast::StatementKind::Select(select) => {
+                    push(&mut pending, (Node::Expr(&select.subject), depth + 1), span)?;
+                    for arm in &select.arms {
+                        for test in &arm.tests {
+                            match test {
+                                ast::CaseTest::Value(e) | ast::CaseTest::Compare(_, e) => {
+                                    push(&mut pending, (Node::Expr(e), depth + 1), span)?;
+                                }
+                                ast::CaseTest::Range(low, high) => {
+                                    push(&mut pending, (Node::Expr(low), depth + 1), span)?;
+                                    push(&mut pending, (Node::Expr(high), depth + 1), span)?;
+                                }
+                            }
+                        }
+                        for st in &arm.body {
+                            push(&mut pending, (Node::Statement(st), depth + 1), span)?;
+                        }
+                    }
+                    for st in &select.otherwise {
                         push(&mut pending, (Node::Statement(st), depth + 1), span)?;
                     }
                 }
@@ -1279,6 +1339,7 @@ pub fn bind_with_generated_code(
             references,
             root_slots: BTreeMap::new(),
             loop_depth: 0,
+            do_depth: 0,
             loop_controls: BTreeSet::new(),
             classes: &classes,
             with_stack: Vec::new(),
@@ -1506,6 +1567,7 @@ struct Binder<'a> {
     references: &'a vba_foreign::ReferenceSet,
     root_slots: BTreeMap<String, usize>,
     loop_depth: usize,
+    do_depth: usize,
     loop_controls: BTreeSet<usize>,
     /// Innermost-first stack of hidden `With` receiver slots.
     with_stack: Vec<usize>,
@@ -1648,6 +1710,13 @@ impl Binder<'_> {
                 ast::StatementKind::With { body, .. } => self.collect(body, names)?,
                 ast::StatementKind::For(loop_) => self.collect(&loop_.body, names)?,
                 ast::StatementKind::ForEach(loop_) => self.collect(&loop_.body, names)?,
+                ast::StatementKind::DoLoop(loop_) => self.collect(&loop_.body, names)?,
+                ast::StatementKind::Select(select) => {
+                    for arm in &select.arms {
+                        self.collect(&arm.body, names)?;
+                    }
+                    self.collect(&select.otherwise, names)?;
+                }
                 _ => (),
             }
         }
@@ -4080,10 +4149,72 @@ impl Binder<'_> {
                     next: loop_.next,
                 }
             }
+            ast::StatementKind::DoLoop(loop_) => {
+                let mut condition = |source: &Option<ast::LoopCondition>| -> Result<_> {
+                    source
+                        .as_ref()
+                        .map(|c| {
+                            Ok(LoopCondition {
+                                value: self.value_expr(&c.value)?,
+                                until: c.until,
+                            })
+                        })
+                        .transpose()
+                };
+                let pre = condition(&loop_.pre)?;
+                let post = condition(&loop_.post)?;
+                let depth = usize::from(!loop_.wend);
+                self.do_depth += depth;
+                let body = self.block(&loop_.body);
+                self.do_depth -= depth;
+                StatementKind::DoLoop {
+                    pre,
+                    post,
+                    body: body?,
+                    end: loop_.end,
+                    wend: loop_.wend,
+                }
+            }
+            ast::StatementKind::Select(select) => {
+                let subject = Box::new(self.value_expr(&select.subject)?);
+                let mut arms = Vec::new();
+                for arm in &select.arms {
+                    let mut tests = Vec::new();
+                    for test in &arm.tests {
+                        let test = match test {
+                            ast::CaseTest::Value(e) => CaseTest::Value(self.value_expr(e)?),
+                            ast::CaseTest::Range(low, high) => {
+                                CaseTest::Range(self.value_expr(low)?, self.value_expr(high)?)
+                            }
+                            ast::CaseTest::Compare(op, e) => {
+                                CaseTest::Compare(op.clone(), self.value_expr(e)?)
+                            }
+                        };
+                        push(&mut tests, test, site.span)?;
+                    }
+                    let body = self.block(&arm.body)?;
+                    push(
+                        &mut arms,
+                        CaseArm {
+                            site: arm.site,
+                            tests,
+                            body,
+                        },
+                        site.span,
+                    )?;
+                }
+                StatementKind::Select {
+                    subject,
+                    arms,
+                    otherwise: self.block(&select.otherwise)?,
+                    end: select.end,
+                }
+            }
             ast::StatementKind::Exit(exit) => {
                 let valid = match exit {
                     ast::ExitKind::Property => self.signature.property.is_some(),
                     ast::ExitKind::For => self.loop_depth > 0,
+                    ast::ExitKind::Do => self.do_depth > 0,
                     ast::ExitKind::Sub => self.signature.kind == ast::ProcedureKind::Sub,
                     ast::ExitKind::Function => self.signature.kind == ast::ProcedureKind::Function,
                 };

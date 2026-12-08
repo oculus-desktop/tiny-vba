@@ -130,6 +130,13 @@ pub(crate) fn symbols(module: &vba_syntax::Module) -> Vec<Symbol> {
                     StatementKind::With { body, .. } => pending.push(body),
                     StatementKind::For(f) => pending.push(&f.body),
                     StatementKind::ForEach(f) => pending.push(&f.body),
+                    StatementKind::DoLoop(l) => pending.push(&l.body),
+                    StatementKind::Select(select) => {
+                        for arm in &select.arms {
+                            pending.push(&arm.body);
+                        }
+                        pending.push(&select.otherwise);
+                    }
                     _ => {}
                 }
             }
