@@ -99,6 +99,8 @@ fn document_code_name(text: &str) -> Option<String> {
         })?
     })
 }
+/// The placeholder module of a session that only delivers host callbacks.
+const IDLE_SOURCE: SourceId = SourceId(u64::MAX - 4);
 #[derive(Clone, Debug)]
 pub struct Procedure {
     pub name: String,
@@ -900,6 +902,9 @@ impl Ide {
             _ => true,
         }
     }
+    fn idle_revision(&self) -> String {
+        format!("ide-{}-idle-callback", self.revision)
+    }
     fn compile(&mut self) -> Result<VerifiedProgram> {
         let modules = self.form_modules()?;
         let references = self.form_references()?;
@@ -946,7 +951,7 @@ impl Ide {
         let entry = format!("TinyVbaIdleEntry{suffix}");
         let module_name = format!("TinyVbaIdleHost{suffix}");
         let source = SourceFile::new(
-            SourceId(u64::MAX - 4),
+            IDLE_SOURCE,
             format!("{module_name}.bas"),
             format!("Attribute VB_Name = \"{module_name}\"\nPublic Sub {entry}()\nEnd Sub\n"),
         )?;
@@ -964,7 +969,7 @@ impl Ide {
             &modules,
             &CompileOptions {
                 entry,
-                revision: format!("ide-{}-idle-callback", self.revision),
+                revision: self.idle_revision(),
                 capabilities: vba_vm::capabilities(),
                 imports: self.form_imports(),
                 references,
@@ -1043,7 +1048,12 @@ impl Ide {
             && self.session_host == Some(host.identity())
             && let Some(previous) = &self.session
         {
-            session.restore_project(previous.project_state()?)?;
+            let mut state = previous.project_state()?;
+            // The previous session may have been created only to deliver an event.
+            if previous.program().program().revision == self.idle_revision() {
+                state.without_host_module(IDLE_SOURCE, &session.program().program().revision);
+            }
+            session.restore_project(state)?;
         }
         session.set_break_on_error(self.break_on_errors);
         session.set_break_in_class_modules(self.break_in_class_modules);

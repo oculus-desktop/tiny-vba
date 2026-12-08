@@ -175,3 +175,24 @@ fn paused_host_event_resumes_once_and_reset_invalidates_snapshots() -> R {
     );
     Ok(())
 }
+#[test]
+fn a_macro_runs_after_an_event_and_keeps_its_variables() -> R {
+    let mut ide = Ide::new();
+    ide.add_module(
+        "Module1.bas",
+        "Attribute VB_Name = \"Module1\"\nPublic total As Long\nPublic Sub Later()\nDebug.Print total\nEnd Sub\n",
+    )?;
+    ide.add_document_module(
+        "Owner.cls",
+        "Owner",
+        "Attribute VB_Name = \"Owner\"\nPrivate Sub Opened()\ntotal = 7\nEnd Sub\n",
+    )?;
+    ide.dispatch_document_event("Owner", "Opened", vec![], &mut TestHost)?;
+    finish(&mut ide)?;
+    ide.entry = "Later".into();
+    ide.dispatch(Action::Run, &mut TestHost)?;
+    finish(&mut ide)?;
+    assert_eq!(ide.mode(), Mode::Completed);
+    assert_eq!(ide.output(), vec!["7".to_owned()]);
+    Ok(())
+}

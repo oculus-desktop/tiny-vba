@@ -270,6 +270,14 @@ pub struct ProjectState {
     sources: Vec<(vba_diagnostics::SourceId, String)>,
     values: BTreeMap<u32, Value>,
 }
+impl ProjectState {
+    /// A host-callback session compiles one extra module holding only a placeholder
+    /// entry. Removing it lets the project's variables carry over to an ordinary run.
+    pub fn without_host_module(&mut self, module: vba_diagnostics::SourceId, revision: &str) {
+        self.sources.retain(|(id, _)| *id != module);
+        self.revision = revision.into();
+    }
+}
 struct SuspendedInvocation {
     callback_output_frame: Option<u64>,
     frames: Vec<Frame>,

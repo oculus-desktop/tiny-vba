@@ -1492,12 +1492,90 @@ pub fn bind_with_generated_code(
             local.array = declaration.dimensions.as_ref().map(|_| element);
             local.nominal = nominal(declaration.ty.as_ref(), references)?;
         }
+        // `Public` variables of other standard modules, aliased to the same
+        // persistent storage, for the procedures that name them.
+        let mut shared: BTreeMap<String, (usize, &ast::Declaration)> = BTreeMap::new();
+        let mut twice = BTreeSet::new();
+        for (owner, other) in modules.iter().enumerate() {
+            if sig.event || owner == sig.module || other.kind != ast::ModuleKind::Standard {
+                continue;
+            }
+            for d in &other.declarations {
+                if d.visibility == ast::Visibility::Public
+                    && d.constant.is_none()
+                    && shared.insert(d.name.key(), (owner, d)).is_some()
+                {
+                    twice.insert(d.name.key());
+                }
+            }
+        }
+        let mut adopted = Vec::new();
+        if !shared.is_empty() {
+            let mut used = BTreeSet::new();
+            let first = module
+                .tokens
+                .partition_point(|token| token.span.start() < syntax.span.start());
+            for token in module
+                .tokens
+                .get(first..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|token| token.span.end() <= syntax.span.end())
+            {
+                binder.budget.charge(1, token.span)?;
+                if let Ok(text) = token.text(&module.source) {
+                    used.insert(
+                        text.trim_end_matches(['$', '%', '&', '!', '#', '@'])
+                            .to_ascii_lowercase(),
+                    );
+                }
+            }
+            for (key, (owner, declaration)) in shared {
+                if !used.contains(&key)
+                    || local_names.contains(&key)
+                    || binder.symbols.contains_key(&key)
+                    || binder.lookup.local.contains_key(&(sig.module, key.clone()))
+                {
+                    continue;
+                }
+                if twice.contains(&key) {
+                    return Err(err(
+                        format!("ambiguous name {}", declaration.name.spelling),
+                        syntax.name.span,
+                    ));
+                }
+                let element = kind(declaration.ty.as_ref(), &declaration.name, references)?;
+                binder.local(
+                    &declaration.name.spelling,
+                    if declaration.dimensions.is_some() {
+                        ScalarKind::Variant
+                    } else {
+                        element
+                    },
+                    syntax.name.span,
+                    false,
+                    false,
+                    &mut local_names,
+                )?;
+                let local = binder
+                    .locals
+                    .last_mut()
+                    .ok_or_else(|| err("module local", syntax.name.span))?;
+                local.persistent = Some(format!("{owner}:module:{key}"));
+                local.auto_new = auto_new_type(declaration, references)?;
+                local.array = declaration.dimensions.as_ref().map(|_| element);
+                local.nominal = nominal(declaration.ty.as_ref(), references)?;
+                adopted.push(declaration);
+            }
+        }
         let mut body = binder.block(&syntax.body)?;
         let mut initializers = Vec::new();
-        for declaration in &module.declarations {
-            if let Some(dimensions) = &declaration.dimensions
-                && module.kind == ast::ModuleKind::Standard
-            {
+        let own = module
+            .declarations
+            .iter()
+            .filter(|_| module.kind == ast::ModuleKind::Standard);
+        for declaration in own.chain(adopted) {
+            if let Some(dimensions) = &declaration.dimensions {
                 let slot = binder.slot(&declaration.name)?;
                 let kind = binder
                     .locals
