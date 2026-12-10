@@ -3,8 +3,8 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 mod calendar;
-mod like;
 mod coercion;
+mod like;
 pub use coercion::{intrinsic, intrinsic_extended};
 use vba_values::{ScalarKind, Value, VbaDecimal, VbaString};
 pub const PROFILE: &str = "m5-host-v1";

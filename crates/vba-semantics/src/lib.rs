@@ -518,7 +518,11 @@ fn preflight(module: &ast::Module, budget: &mut Budget) -> Result<()> {
                 }
                 ast::StatementKind::DoLoop(l) => {
                     for condition in l.pre.iter().chain(&l.post) {
-                        push(&mut pending, (Node::Expr(&condition.value), depth + 1), span)?;
+                        push(
+                            &mut pending,
+                            (Node::Expr(&condition.value), depth + 1),
+                            span,
+                        )?;
                     }
                     for st in &l.body {
                         push(&mut pending, (Node::Statement(st), depth + 1), span)?;
@@ -1591,12 +1595,21 @@ pub fn bind_with_generated_code(
         let mut implicit = Vec::new();
         for (name, ty, site) in resized {
             let key = name.key();
-            if local_names.contains(&key) || binder.symbols.contains_key(&key) || declared.contains(&key)
+            if local_names.contains(&key)
+                || binder.symbols.contains_key(&key)
+                || declared.contains(&key)
             {
                 continue;
             }
             let element = kind(ty.as_ref(), name, references)?;
-            binder.local(&name.spelling, ScalarKind::Variant, name.span, false, false, &mut local_names)?;
+            binder.local(
+                &name.spelling,
+                ScalarKind::Variant,
+                name.span,
+                false,
+                false,
+                &mut local_names,
+            )?;
             let slot = binder.slot(name)?;
             let local = binder
                 .locals
@@ -3507,21 +3520,19 @@ impl Binder<'_> {
                     value: Box::new(self.value_expr(value)?),
                 }
             }
-            ast::ExprKind::Binary { op, left, right } => {
-                ExprKind::Binary {
-                    op: op.clone(),
-                    left: Box::new(if op == "is" {
-                        self.expr(left)?
-                    } else {
-                        self.value_expr(left)?
-                    }),
-                    right: Box::new(if op == "is" {
-                        self.expr(right)?
-                    } else {
-                        self.value_expr(right)?
-                    }),
-                }
-            }
+            ast::ExprKind::Binary { op, left, right } => ExprKind::Binary {
+                op: op.clone(),
+                left: Box::new(if op == "is" {
+                    self.expr(left)?
+                } else {
+                    self.value_expr(left)?
+                }),
+                right: Box::new(if op == "is" {
+                    self.expr(right)?
+                } else {
+                    self.value_expr(right)?
+                }),
+            },
             ast::ExprKind::Member { target, name } => {
                 if matches!(&target.kind,ast::ExprKind::Name(n) if n.key() == "err") {
                     if !["number", "description", "source"].contains(&name.key().as_str()) {
@@ -4393,7 +4404,9 @@ impl Binder<'_> {
 /// referenced declarations are resolved first by `symbol`.
 fn intrinsic_constant(name: &str) -> Option<Value> {
     if let Some(text) = text_constant(name) {
-        return vba_values::VbaString::from_utf8(text).ok().map(Value::String);
+        return vba_values::VbaString::from_utf8(text)
+            .ok()
+            .map(Value::String);
     }
     match name {
         // ColorConstants
@@ -4559,7 +4572,10 @@ fn date_literal(raw: &str) -> Option<f64> {
         };
         half = marker.or(half);
         if part.contains(['/', '-']) {
-            let fields: Vec<i64> = part.split(['/', '-']).map(|field| field.parse().ok()).collect::<Option<_>>()?;
+            let fields: Vec<i64> = part
+                .split(['/', '-'])
+                .map(|field| field.parse().ok())
+                .collect::<Option<_>>()?;
             let [a, b, c] = fields[..] else { return None };
             let (year, month, day) = if a > 31 { (a, b, c) } else { (c, a, b) };
             let year = match year {
@@ -4582,10 +4598,14 @@ fn date_literal(raw: &str) -> Option<f64> {
             let era = y.div_euclid(400);
             let of_era = y - era * 400;
             let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-            let since_1970 = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+            let since_1970 =
+                era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
             days = f64::from(i32::try_from(since_1970 + 25_569).ok()?);
         } else if !part.is_empty() {
-            let fields: Vec<u32> = part.split(':').map(|field| field.parse().ok()).collect::<Option<_>>()?;
+            let fields: Vec<u32> = part
+                .split(':')
+                .map(|field| field.parse().ok())
+                .collect::<Option<_>>()?;
             let (hour, minute, second) = match fields[..] {
                 [h] => (h, 0, 0),
                 [h, m] => (h, m, 0),
@@ -4606,7 +4626,7 @@ fn date_literal(raw: &str) -> Option<f64> {
         seconds = seconds % 3600 + (hour % 12 + if afternoon { 12 } else { 0 }) * 3600;
     }
     let time = f64::from(seconds) / 86_400.0;
-    (parts > 0).then(|| if days < 0.0 { days - time } else { days + time })
+    (parts > 0).then_some(if days < 0.0 { days - time } else { days + time })
 }
 /// The `Constants` module's strings.
 fn text_constant(name: &str) -> Option<&'static str> {
@@ -4716,9 +4736,8 @@ fn literal(
         ast::ExprKind::Number(raw) if raw.starts_with('#') => {
             Value::Date(date_literal(raw).ok_or_else(|| err("invalid date literal", expr.span))?)
         }
-        ast::ExprKind::Number(raw) if raw.starts_with('&') => {
-            radix_literal(raw).ok_or_else(|| err("integer literal out of supported range", expr.span))?
-        }
+        ast::ExprKind::Number(raw) if raw.starts_with('&') => radix_literal(raw)
+            .ok_or_else(|| err("integer literal out of supported range", expr.span))?,
         ast::ExprKind::Number(raw) if raw.ends_with('#') || raw.ends_with('!') => {
             let number: f64 = raw
                 .get(..raw.len() - 1)

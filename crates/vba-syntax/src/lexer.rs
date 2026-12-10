@@ -118,7 +118,12 @@ impl Scanner<'_> {
     fn comment(&mut self, start: usize) {
         loop {
             self.rest_of_line();
-            let text = self.source.text().get(start..self.pos).unwrap_or_default().trim_end();
+            let text = self
+                .source
+                .text()
+                .get(start..self.pos)
+                .unwrap_or_default()
+                .trim_end();
             if !(text.ends_with(" _") || text.ends_with("\t_")) || self.peek().is_none() {
                 break;
             }
@@ -129,11 +134,20 @@ impl Scanner<'_> {
     /// At the start of a line: take a directive, or a line that one excludes.
     fn conditional_line(&mut self) -> bool {
         let at_start = !self.logical_has_code
-            && self.source.text().get(..self.pos).is_some_and(|before| before.is_empty() || before.ends_with(['\r', '\n']));
+            && self
+                .source
+                .text()
+                .get(..self.pos)
+                .is_some_and(|before| before.is_empty() || before.ends_with(['\r', '\n']));
         if !at_start || matches!(self.peek(), Some('\r' | '\n')) {
             return false;
         }
-        let line = self.remaining().split(['\r', '\n']).next().unwrap_or_default().to_owned();
+        let line = self
+            .remaining()
+            .split(['\r', '\n'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         let directive = self.directives.line(&line);
         if directive.is_none() && self.directives.compiling() {
             return false;
@@ -178,7 +192,12 @@ impl Scanner<'_> {
                 }
                 '\'' => self.comment(start),
                 // `[A1]`: kept as one word for the parser.
-                '[' if self.remaining().split(['\r', '\n']).next().is_some_and(|line| line.contains(']')) => {
+                '[' if self
+                    .remaining()
+                    .split(['\r', '\n'])
+                    .next()
+                    .is_some_and(|line| line.contains(']')) =>
+                {
                     while self.peek().is_some_and(|c| c != ']') {
                         self.bump();
                     }

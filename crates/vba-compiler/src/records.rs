@@ -88,7 +88,9 @@ fn enumerations(module: &mut ast::Module, enums: &BTreeSet<String>) {
         for parameter in &mut procedure.parameters {
             long(&mut parameter.ty);
         }
-        each_declaration(&mut procedure.body, &mut |declaration| long(&mut declaration.ty));
+        each_declaration(&mut procedure.body, &mut |declaration| {
+            long(&mut declaration.ty)
+        });
     }
 }
 

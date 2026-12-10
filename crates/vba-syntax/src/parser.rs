@@ -61,7 +61,10 @@ pub fn parse(source: &SourceFile, kind: ModuleKind) -> PResult<ParseResult> {
             let mut body = Vec::new();
             for name in &lazy {
                 // Placed at the procedure's name: statements must lie inside it.
-                let here = Name { spelling: name.spelling.clone(), span: procedure.name.span };
+                let here = Name {
+                    spelling: name.spelling.clone(),
+                    span: procedure.name.span,
+                };
                 match parser.create_when_nothing(&here) {
                     Ok(statement) => body.push(statement),
                     Err(error) => parser.record(error),
@@ -137,7 +140,10 @@ impl Parser<'_> {
         };
         name.spelling.pop();
         self.suffixed.insert(name.key());
-        Some(Name { spelling: ty.into(), span: name.span })
+        Some(Name {
+            spelling: ty.into(),
+            span: name.span,
+        })
     }
     fn token(&self) -> &Token {
         self.tokens.get(self.pos).unwrap_or(&self.eof)
@@ -188,10 +194,15 @@ impl Parser<'_> {
     /// A bare `End`, as opposed to `End Sub`, `End If` and the like.
     fn end_statement(&self) -> bool {
         self.at("End")
-            && self.tokens.get(self.pos.saturating_add(1)).is_none_or(|next| {
-                matches!(next.kind, TokenKind::Eof | TokenKind::Newline)
-                    || next.text(self.source).is_ok_and(|text| text == ":" || text.eq_ignore_ascii_case("Else"))
-            })
+            && self
+                .tokens
+                .get(self.pos.saturating_add(1))
+                .is_none_or(|next| {
+                    matches!(next.kind, TokenKind::Eof | TokenKind::Newline)
+                        || next
+                            .text(self.source)
+                            .is_ok_and(|text| text == ":" || text.eq_ignore_ascii_case("Else"))
+                })
     }
     fn separators(&mut self) {
         while self.token().kind == TokenKind::Newline || self.at(":") {
@@ -461,10 +472,7 @@ impl Parser<'_> {
             return Ok(());
         }
         if visibility != Visibility::Default {
-            if self.at("Declare")
-                || self.at("Property")
-                || self.at("Event")
-            {
+            if self.at("Declare") || self.at("Property") || self.at("Event") {
                 return Err(self.unsupported("declaration kind"));
             }
             let declarations = self.declarations(visibility, false)?;
@@ -492,7 +500,14 @@ impl Parser<'_> {
             } else if let Some(previous) = previous.take() {
                 let left = self.expression(span, ExprKind::Name(previous))?;
                 let right = self.expression(span, ExprKind::Number("1".into()))?;
-                self.expression(span, ExprKind::Binary { op: "+".into(), left: Box::new(left), right: Box::new(right) })?
+                self.expression(
+                    span,
+                    ExprKind::Binary {
+                        op: "+".into(),
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                )?
             } else {
                 self.expression(span, ExprKind::Number("0".into()))?
             };
@@ -503,7 +518,10 @@ impl Parser<'_> {
                 dimensions: None,
                 persistent: false,
                 name: member,
-                ty: Some(Name { spelling: "Long".into(), span }),
+                ty: Some(Name {
+                    spelling: "Long".into(),
+                    span,
+                }),
                 constant: Some(value),
                 visibility,
                 span,
@@ -1183,7 +1201,10 @@ impl Parser<'_> {
             {
                 break;
             }
-            if ["If", "For", "Do", "While", "Select"].iter().any(|s| self.at(s)) {
+            if ["If", "For", "Do", "While", "Select"]
+                .iter()
+                .any(|s| self.at(s))
+            {
                 return Err(self.unsupported("nested inline control statement"));
             }
             body.push(self.statement()?);
@@ -1415,42 +1436,87 @@ impl Parser<'_> {
         }
         let mut found = value;
         for function in ["TypeName", "LCase"] {
-            let function = Name { spelling: function.into(), span: name.span };
+            let function = Name {
+                spelling: function.into(),
+                span: name.span,
+            };
             let target = self.expression(name.span, ExprKind::Name(function))?;
-            let arguments = vec![Argument { name: None, value: Some(found), span: name.span }];
-            found = self.expression(start, ExprKind::Apply { target: Box::new(target), arguments })?;
+            let arguments = vec![Argument {
+                name: None,
+                value: Some(found),
+                span: name.span,
+            }];
+            found = self.expression(
+                start,
+                ExprKind::Apply {
+                    target: Box::new(target),
+                    arguments,
+                },
+            )?;
         }
         let expected = self.expression(name.span, ExprKind::String(name.key()))?;
-        self.expression(start, ExprKind::Binary { op: "=".into(), left: Box::new(found), right: Box::new(expected) })
+        self.expression(
+            start,
+            ExprKind::Binary {
+                op: "=".into(),
+                left: Box::new(found),
+                right: Box::new(expected),
+            },
+        )
     }
     /// `New Collection`, as a request to the host.
     fn collection(&mut self, span: Span) -> PResult<Expr> {
-        let function = Name { spelling: "CreateObject".into(), span };
+        let function = Name {
+            spelling: "CreateObject".into(),
+            span,
+        };
         let target = self.expression(span, ExprKind::Name(function))?;
         let class = self.expression(span, ExprKind::String("VBA.Collection".into()))?;
-        let arguments = vec![Argument { name: None, value: Some(class), span }];
-        self.expression(span, ExprKind::Apply { target: Box::new(target), arguments })
+        let arguments = vec![Argument {
+            name: None,
+            value: Some(class),
+            span,
+        }];
+        self.expression(
+            span,
+            ExprKind::Apply {
+                target: Box::new(target),
+                arguments,
+            },
+        )
     }
     /// `If name Is Nothing Then Set name = New Collection`.
     fn create_when_nothing(&mut self, name: &Name) -> PResult<Statement> {
         let span = name.span;
         let variable = self.expression(span, ExprKind::Name(name.clone()))?;
         let nothing = self.expression(span, ExprKind::Nothing)?;
-        let condition = self.expression(span, ExprKind::Binary {
-            op: "is".into(),
-            left: Box::new(variable.clone()),
-            right: Box::new(nothing),
-        })?;
+        let condition = self.expression(
+            span,
+            ExprKind::Binary {
+                op: "is".into(),
+                left: Box::new(variable.clone()),
+                right: Box::new(nothing),
+            },
+        )?;
         let value = self.collection(span)?;
         let create = Statement {
             site: self.site(span)?,
-            kind: StatementKind::Assign { target: variable, value, object: true, explicit_let: false },
+            kind: StatementKind::Assign {
+                target: variable,
+                value,
+                object: true,
+                explicit_let: false,
+            },
         };
         let site = self.site(span)?;
         Ok(Statement {
             site,
             kind: StatementKind::If {
-                arms: vec![IfArm { site, condition, body: vec![create] }],
+                arms: vec![IfArm {
+                    site,
+                    condition,
+                    body: vec![create],
+                }],
                 otherwise: Vec::new(),
                 single_line: true,
                 end: None,
@@ -1528,15 +1594,38 @@ impl Parser<'_> {
         } else {
             let mut name = self.name()?;
             let name_span = name.span;
-            if let Some(reference) = name.spelling.strip_prefix('[').and_then(|text| text.strip_suffix(']')) {
+            if let Some(reference) = name
+                .spelling
+                .strip_prefix('[')
+                .and_then(|text| text.strip_suffix(']'))
+            {
                 // `[A1]` is shorthand for that range.
                 let reference = self.expression(name_span, ExprKind::String(reference.into()))?;
-                let range = self.expression(name_span, ExprKind::Name(Name { spelling: "Range".into(), span: name_span }))?;
-                let arguments = vec![Argument { name: None, value: Some(reference), span: name_span }];
-                self.expression(name_span, ExprKind::Apply { target: Box::new(range), arguments })?
+                let range = self.expression(
+                    name_span,
+                    ExprKind::Name(Name {
+                        spelling: "Range".into(),
+                        span: name_span,
+                    }),
+                )?;
+                let arguments = vec![Argument {
+                    name: None,
+                    value: Some(reference),
+                    span: name_span,
+                }];
+                self.expression(
+                    name_span,
+                    ExprKind::Apply {
+                        target: Box::new(range),
+                        arguments,
+                    },
+                )?
             } else {
                 if name.spelling.ends_with(['$', '%', '&', '!', '#', '@']) {
-                    let plain = name.spelling.get(..name.spelling.len() - 1).unwrap_or_default();
+                    let plain = name
+                        .spelling
+                        .get(..name.spelling.len() - 1)
+                        .unwrap_or_default();
                     if self.suffixed.contains(&plain.to_ascii_lowercase()) {
                         name.spelling.pop();
                     }
@@ -1590,7 +1679,11 @@ impl Parser<'_> {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     // `d("a")(1).Add`: look past further applications.
-                    match self.tokens.get(i + 1).and_then(|t| t.text(self.source).ok()) {
+                    match self
+                        .tokens
+                        .get(i + 1)
+                        .and_then(|t| t.text(self.source).ok())
+                    {
                         Some("(") => {}
                         next => return next == Some("."),
                     }
@@ -1607,14 +1700,20 @@ impl Parser<'_> {
         let mut args = Vec::new();
         while !(self.end() || self.at("Else")) {
             if args.len() >= 256 {
-                return Err(Diagnostic::new("VBA0102", "argument budget exceeded").at(self.token().span));
+                return Err(
+                    Diagnostic::new("VBA0102", "argument budget exceeded").at(self.token().span)
+                );
             }
             if self.eat(";") || self.eat(",") {
                 continue;
             }
             let start = self.token().span;
             let value = self.expr(0)?;
-            args.push(Argument { name: None, value: Some(value), span: self.span(start)? });
+            args.push(Argument {
+                name: None,
+                value: Some(value),
+                span: self.span(start)?,
+            });
             if !(self.at(";") || self.at(",")) {
                 break;
             }

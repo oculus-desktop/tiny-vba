@@ -1674,9 +1674,12 @@ impl Builder<'_> {
                 let direction = constant_direction(step);
                 for header in [first_test, later_test] {
                     let operands = [*counter, limit_slot];
-                    let mut compare = |state: &mut Self, op: &str| {
+                    let compare = |state: &mut Self, op: &str| {
                         for slot in operands {
-                            state.emit(header, ir::Instruction::ReadLocal(ir::LocalSlot(idx(slot)?)))?;
+                            state.emit(
+                                header,
+                                ir::Instruction::ReadLocal(ir::LocalSlot(idx(slot)?)),
+                            )?;
                         }
                         state.binary(header, op, site.span)
                     };
@@ -1685,7 +1688,10 @@ impl Builder<'_> {
                     } else {
                         for (order, sign, join) in [("<=", ">=", false), (">=", "<", true)] {
                             compare(self, order)?;
-                            self.emit(header, ir::Instruction::ReadLocal(ir::LocalSlot(idx(step_slot)?)))?;
+                            self.emit(
+                                header,
+                                ir::Instruction::ReadLocal(ir::LocalSlot(idx(step_slot)?)),
+                            )?;
                             self.constant(header, &Value::Integer(0))?;
                             self.binary(header, sign, site.span)?;
                             self.binary(header, "and", site.span)?;
@@ -1848,9 +1854,9 @@ impl Builder<'_> {
                     }
                     bound::StatementKind::Exit(kind) => {
                         let target = match kind {
-                            ast::ExitKind::For => loops
-                                .for_exit
-                                .ok_or_else(|| error("Exit For invariant"))?,
+                            ast::ExitKind::For => {
+                                loops.for_exit.ok_or_else(|| error("Exit For invariant"))?
+                            }
                             ast::ExitKind::Do => {
                                 loops.do_exit.ok_or_else(|| error("Exit Do invariant"))?
                             }

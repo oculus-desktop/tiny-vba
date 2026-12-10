@@ -2952,7 +2952,9 @@ impl Session {
                         .object;
                     self.remember_default_instance(source, object);
                 }
-                if let (Some((owner, true)), Some(object)) = (owner, self.default_instances.get(&source).copied()) {
+                if let (Some((owner, true)), Some(object)) =
+                    (owner, self.default_instances.get(&source).copied())
+                {
                     self.bind_document_owner(object, owner)?;
                 }
             }
@@ -4269,7 +4271,8 @@ impl Session {
         match self.host_intrinsic_return.take() {
             Some(vba_values::IntrinsicReturn::Fixed(kind)) => {
                 // An object result (CreateObject) is assigned with Set semantics.
-                runtime::assign(kind, &value, kind == ScalarKind::Object).map_err(runtime_diagnostic)
+                runtime::assign(kind, &value, kind == ScalarKind::Object)
+                    .map_err(runtime_diagnostic)
             }
             Some(vba_values::IntrinsicReturn::Array) if !matches!(value, Value::Array(_)) => {
                 Err(runtime_diagnostic(runtime::Error::Vba {

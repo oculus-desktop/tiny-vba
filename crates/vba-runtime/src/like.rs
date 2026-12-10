@@ -10,11 +10,17 @@ enum Token {
     Run,
     Digit,
     Unit(u16),
-    List { negated: bool, ranges: Vec<(u16, u16)> },
+    List {
+        negated: bool,
+        ranges: Vec<(u16, u16)>,
+    },
 }
 
 fn invalid() -> Error {
-    Error::Vba { number: 93, message: "Invalid pattern string".into() }
+    Error::Vba {
+        number: 93,
+        message: "Invalid pattern string".into(),
+    }
 }
 
 fn tokens(pattern: &[u16]) -> Result<Vec<Token>> {
@@ -74,7 +80,10 @@ fn one(token: &Token, unit: u16) -> bool {
         Token::Digit => (u16::from(b'0')..=u16::from(b'9')).contains(&unit),
         Token::Unit(expected) => unit == *expected,
         Token::List { negated, ranges } => {
-            ranges.iter().any(|&(low, high)| (low..=high).contains(&unit)) != *negated
+            ranges
+                .iter()
+                .any(|&(low, high)| (low..=high).contains(&unit))
+                != *negated
         }
     }
 }
@@ -85,7 +94,10 @@ fn matches(text: &[u16], pattern: &[Token]) -> Result<bool> {
     while at < text.len() {
         steps += 1;
         if steps > MAX_STEPS {
-            return Err(Error::Vba { number: 14, message: "Like comparison too large".into() });
+            return Err(Error::Vba {
+                number: 14,
+                message: "Like comparison too large".into(),
+            });
         }
         match (pattern.get(next), text.get(at)) {
             (Some(Token::Run), _) => {
@@ -106,7 +118,9 @@ fn matches(text: &[u16], pattern: &[Token]) -> Result<bool> {
             },
         }
     }
-    Ok(pattern.get(next..).is_none_or(|rest| rest.iter().all(|t| matches!(t, Token::Run))))
+    Ok(pattern
+        .get(next..)
+        .is_none_or(|rest| rest.iter().all(|t| matches!(t, Token::Run))))
 }
 
 pub(crate) fn like(left: &Value, right: &Value) -> Result<Value> {
@@ -116,7 +130,13 @@ pub(crate) fn like(left: &Value, right: &Value) -> Result<Value> {
     let text = coercion::convert(ScalarKind::String, left)?;
     let pattern = coercion::convert(ScalarKind::String, right)?;
     let (Value::String(text), Value::String(pattern)) = (text, pattern) else {
-        return Err(Error::Vba { number: 13, message: "Like requires strings".into() });
+        return Err(Error::Vba {
+            number: 13,
+            message: "Like requires strings".into(),
+        });
     };
-    Ok(Value::Boolean(matches(text.units(), &tokens(pattern.units())?)?))
+    Ok(Value::Boolean(matches(
+        text.units(),
+        &tokens(pattern.units())?,
+    )?))
 }
